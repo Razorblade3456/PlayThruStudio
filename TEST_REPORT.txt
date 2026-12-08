@@ -1,0 +1,339 @@
+PLAYTHRU STUDIO v0.2 — Verification, December 2, 2026
+Windows, Python 3.12, FFmpeg 9.1, OpenCV headless 5.1, local Microsoft Edge.
+
+FINAL RESULTS
+8 automated engine/library tests passed; 0 failed (10.2 seconds).
+Edge interaction workflow passed. Both streaming benchmarks completed.
+
+Library and editor
+- Created, renamed, selected and deleted games. Verified first-run General
+  Mode, empty Valorant and the switch-to-General action.
+- Saved PNG, JPEG and WEBP inputs. In Edge, uploaded two files together,
+  dragged HUD crops and scan regions, edited labels and deleted a reference.
+- Restarted the server on a new port. The active game, screenshot card and
+  saved clip margin survived the restart. Invalid image data, corrupt stored
+  images, unknown references and empty scan profiles produced errors.
+- Imported by full path, scanned, selected a clip, edited its timestamp,
+  played the preview, shifted the clip and confirmed the stale-preview state.
+  Exported and fully decoded portrait and landscape MP4s with source audio.
+- Independent 90s two-track MKV regression verified General Mode selected
+  30–60s as its top window. Default and explicit General requests produced
+  identical complete results to calling the original analyzer directly.
+  Preview/export dimensions and duration passed. A selected 880 Hz source
+  track measured about 879 Hz in the exported audio. Silent MP4 passed.
+
+Known-timestamp reference fixtures
+- 320x180 MP4 and 640x360 MKV. Both returned Kill at 0.0, 2.0 and 7.6s.
+  No extra detections. The final icon grew from 24 to 28 source pixels.
+  A rotated distractor and an exact copy outside the ROI did not trigger.
+- Two same-label references and sustained display produced one onset per
+  event. Another game's identical symbol labeled Ace produced no Ace.
+- The first two events merged into the top 0–3s clip; the final event's
+  clip ended at the source boundary. Optional signal scoring ran on MKV.
+- Dense sequences with 2,001 events and extreme clip margins retained all
+  timestamps in bounded, non-overlapping, editor-compatible intervals.
+
+Performance measurements (wall time, Python plus FFmpeg working set)
+- 20-minute synthetic 640x360, one reference, 5 fps, no signal pass:
+  7.1s scan, 120.2 MiB peak, 120.2 MiB at both quarter points, zero events.
+- Local 180s 3840x2160 gameplay replay, one portrait reference sampled
+  from the 10s frame: 29.8s scan, 501.9 MiB peak; 497.6/501.0 MiB at
+  quarter/three-quarter points. Three portrait onsets at 0, 44 and 46.8s.
+  These are HUD matches. No independently annotated event ground truth.
+
+Failures encountered and resolved
+- Editing a reference reordered its card. Preserve its SQLite row on edit.
+- Playwright's first playback assertion required eval, blocked by the app's
+  content security policy. Verify playback with the native timeupdate event.
+- FFmpeg stalled encoding a fixture's synthetic quiet-to-tone mono AAC.
+  Generate PCM fixture tracks independently; production preview/export use
+  the existing AAC encoder and passed the decode and audio checks above.
+
+Boundaries
+- No labeled Valorant match or real kill/ace/clutch accuracy benchmark.
+  Five samples per second can miss a short flash. Identical indicators need
+  a visible reset to count twice. Scores depend on crop, ROI and HUD scale.
+- Long-run numbers cover one reference/ROI and one machine. More/larger
+  ROIs, complex codecs and optional activity scoring can increase scan cost.
+- Windows fresh-machine winget setup, native file picker and opening the
+  exports folder were not exercised. Browser import used the path field.
+- Reproduction commands are in README.txt. Optional replay benchmark uses
+  a portrait at the specific coordinates of the tested local recording.
+
+V0.3 AI MEMORY UPDATE — December 3, 2026
+Windows Ryzen 5 5600, 15.9 GiB usable RAM, Radeon RX 9060 XT with 16 GB-class
+VRAM. Ollama 0.40.19. All model inference used installed local weights.
+
+Before
+- Original Fast 2B scan of the 24s dialogue/action fixture succeeded in
+  163.36s, with a 571 MiB peak for the PlayThru process tree. The default
+  Ollama server showed 100% CPU for 2B, with 0 allocated model VRAM.
+- The baseline Balanced attempt hit the exact 250 MiB safety stop after
+  42.05s. Sampled PlayThru process-tree peak was 105 MiB on this cached
+  transcription run. The separate AMD probe was active near this failure,
+  so individual contributors to its system RAM minimum cannot be isolated.
+- The original worker kept Ollama weights warm across runs and relied on
+  Python reference cleanup to release Whisper's native memory. Video frames
+  were already streamed. The evidence supports system-wide model pressure,
+  with no evidence of an ever-growing queue of uncompressed video frames.
+
+After, Low Memory Mode and dedicated AMD-enabled Ollama instance
+- Real text and image probes passed on both models. Both were fully
+  offloaded according to Ollama /api/ps. Probe allocations were 3,307 MiB
+  for 4B and 1,840 MiB for 2B. The server identified ROCm on the RX 9060 XT.
+- Cold 2B (including Whisper): 29.22s, minimum system RAM available
+  3,121 MiB, 696 MiB peak PlayThru tree, 1,718 MiB peak model VRAM.
+  Whisper's child process exited before vision inference. The resulting
+  clip covered the known spoken line (8.0–13.65s).
+- 4B (cached Whisper): 22.53s, minimum RAM available 4,400 MiB, 122 MiB
+  peak PlayThru tree, 3,147 MiB peak model VRAM. Clip: 16.0–22.0s, inside
+  the known racing sequence. Neither run showed more than one loaded model
+  on the test server. Both ended with zero loaded models.
+- Same jobs repeated in 0.64s and 0.62s, with 20 and 12 cache hits,
+  98 and 102 MiB peak PlayThru tree, and no model allocations. Playback
+  metadata and clip bounds were the same on the repeats.
+- One-hour silent MKV end-to-end: 34.12s, 150 MiB peak PlayThru tree,
+  2,725 MiB minimum RAM available and 1,718 MiB peak model VRAM. The scan
+  returned no clips for the requested waterfall, and left zero models
+  loaded. This static test reuses identical visual observations.
+- Cancelled two runs during preprocessing after roughly 1.3s. Both ended
+  with zero models loaded, and completed cache entries remained reusable.
+- The 2B cold app tree peak rose because the Whisper subprocess overlaps
+  with the lightweight controller during transcription. System memory and
+  Ollama allocations are independent of the app-process peak. Elapsed
+  times compare different compute backends and are not CPU-only speedups.
+
+Regression and limits
+- General Mode and Reference Library tests, Edge editing/preview and
+  landscape/portrait audio export checks passed.
+- A few cold runs and warm repeats show cleanup, not a multi-day leak soak.
+  Complex full-length media can take longer and memory varies with other
+  applications. No physical RAM exhaustion was induced on the optimized
+  pipeline. The hard 250 MiB safety guard was retained.
+- CPU fallback test injected only the initial available-RAM reading
+  (3 GiB). Real 2B inference completed in 166.95s at 0 MiB model VRAM,
+  2,366 MiB minimum available RAM and 621 MiB peak PlayThru tree. The
+  fixture did not produce a suggestion in that CPU run. The fallback
+  notification was observed and Ollama reported zero models after exit.
+- A mid-run pressure transition was driven in a deterministic test,
+  verifying unload, fallback, and retry. Physical memory exhaustion
+  during an AMD scan was not forced.
+- Real Edge AI workflow passed on the controlled dialogue request after
+  the fixture instructions were aligned with the acceptance test. It
+  checked the monitor and Low Memory default, cancellation, feedback,
+  preview playback, trim and both H.264 exports with source audio.
+- The AMD batch launcher served the app on localhost (HTTP 200).
+  Windows dedicated GPU counter was verified. Where PDH is unavailable,
+  the monitor displays Ollama's model allocation instead.
+- Verified one fully completed Whisper transcript is shared across memory
+  presets after the child process exits. Preview / export code was unchanged.
+- Final automated suite: 13 passed, 0 failed. AI job history now keeps only
+  the last four snapshots, bounding retained thumbnails independently of
+  the disk cache. The retention test checks multiple completed jobs.
+- Post-change fallback rerun reused 15 cached entries and completed in
+  155.30s through the default CPU server, with 132 MiB peak app-tree RAM
+  and 4,444 MiB minimum system RAM available. Ollama again ended empty.
+
+HYBRID AI UPDATE — December 3, 2026
+
+Method
+- Identical inputs, local Ollama 0.40.19, RX 9060 XT, Qwen3-VL 2B
+  Instruct override and Low Memory Mode for both paths. Deep Analysis is
+  the existing whole-video pipeline retained as a selectable baseline.
+  Express is the new General Mode shortlist pipeline. Fresh per-path
+  cache folders for the cold samples, then repeat Express in the same
+  cache. Timings include job startup and model release. Stage timings
+  below come from polling and are approximate.
+- Dialogue source: 24s controlled 384x216 MP4. Quiet homecoming line
+  manually marked around 9–12s; visual cuts at 8s and 16s. Transcript
+  first for Hybrid and full audio transcription for Deep.
+- Gameplay source: existing 180s 4K MP4. Victory podium manually marked
+  around 66–71s. Speech disabled in both paths. No reference profile in
+  the direct A/B. One requested clip, target length eight seconds.
+- VRAM figures are model allocation from Ollama. Windows GPU usage also
+  includes other programs. Process-tree RAM excludes the separate Ollama
+  process; minimum free system RAM includes all processes.
+
+Deep baseline
+- Dialogue: 27.20s, 7 requests, 17 screenshots. Stage starts at 0.91s
+  speech, 8.56s scene observation, 20.69s ranking, 21.73s refinement.
+  628 MiB peak app RAM, 4,683 MiB minimum available system RAM,
+  1,718 MiB peak model VRAM, 6,228 MiB peak Windows dedicated GPU usage.
+  Returned 8.00–16.00s, covering the quiet spoken moment.
+- Gameplay: 118.97s, 21 requests, 49 screenshots. Scene observation
+  began at 66.58s, ranking at 101.56s and refinement at 104.55s.
+  281 MiB peak app RAM, 3,148 MiB minimum available system RAM,
+  1,718 MiB peak model VRAM, 6,249 MiB peak Windows dedicated GPU usage.
+  Returned 163.31–171.31s. This was a false positive for the victory
+  request and missed the labeled moment.
+- Initial Express gameplay ran in 67.09s with 10 requests and 20
+  screenshots. It returned no clip and missed the quiet podium between
+  cuts. Added windows aligned to strong transitions and capped them at
+  the next cut. A deterministic regression covers post-cut selection.
+
+Verified Express, after tightening frame IDs
+- Structured frame IDs exposed a second failure in the original
+  evaluation. Qwen returned seconds in the frame field on some requests.
+  The schema now allows only printed frame IDs and 0 for no match.
+- Dialogue cold: 19.39s, 3 candidates, 3 requests and 6 screenshots.
+  Polling saw General screening at 0.41s, Whisper at 0.62s and
+  AI evaluation at 5.98s. The 8–16s suggestion covered the expected
+  dialogue and excluded the action segment. 598 MiB peak app RAM,
+  5,118 MiB minimum available RAM, 1,718 MiB peak model VRAM,
+  6,225 MiB peak Windows dedicated GPU usage.
+- Gameplay cold: 64.03s, 10 candidates, 10 requests and 20 screenshots.
+  General screening started at 0.20s and AI evaluation at 26.38s.
+  519 MiB peak app RAM, 3,577 MiB minimum available RAM,
+  1,718 MiB peak model VRAM, 6,223 MiB peak Windows dedicated GPU usage.
+  The shortlist now included 65–71s, but Qwen 2B ranked an unrelated
+  27.50–35.50s segment first. This was a false positive and a top-result
+  miss. Correct frame ID validation does not guarantee correct semantics.
+- With a hand-cropped Victory HUD reference, the 25s excerpt of the same
+  replay produced one confirmed Victory at 13.60s (similarity 0.9989)
+  and a 9.60–19.00s clip. 9.27s total with one shortlisted candidate,
+  one request and two screenshots. 175 MiB peak app RAM, 5,479 MiB
+  minimum available RAM and 1,718 MiB model VRAM. The initial HUD test
+  confirmed the event but returned no clip; frame IDs and reference
+  timestamp anchoring fixed that test. Generic AI titles now fall back
+  to confirmed HUD labels, actual selected transcript or timestamp.
+- Repeat dialogue and gameplay runs each completed in 0.42s, reusing
+  11 and 31 cache entries respectively. Zero new requests or screenshots.
+  Ollama ended empty after every run. ROCm identified the RX 9060 XT and
+  logged 29/29 Qwen layers offloaded. Peak minimum-system-RAM values
+  can vary across cold runs with OS cache and background load.
+- These results measure Express against the retained Deep workflow.
+  They do not measure the old Fast preset separately or establish
+  accuracy across other games, recordings, or model sizes.
+- Final suite: 18 automated tests passed, 0 failed. Edge passed the
+  existing Reference Library workflow and the real Hybrid workflow,
+  including preset controls, transcript-first, cancellation, previews,
+  timestamp changes, and horizontal/vertical audio exports.
+- Reproduce the A/B using tests\benchmark_hybrid.py with --root,
+  --dialogue, --replay and --repeat on an AMD-enabled local Ollama
+  server. Use a fresh root for cold timing. The optional --hud-image
+  case uses the test replay excerpt and its podium screenshot.
+
+AI RESPONSE RECOVERY — December 7, 2026
+
+Diagnosis
+- The old structured evaluator called json.loads directly on Ollama's
+  response field. Ollama's outer JSON envelope could be valid while the
+  inner text was unfinished. The old app ignored done_reason.
+- On installed Qwen3-VL 2B, a deliberately small generation budget sent
+  done=true, done_reason=length, eval_count=35 and a description cut
+  inside its string. Python raised the same “Unterminated string”
+  exception. A separate 320-token request finished at 210 tokens. The
+  original user's failed payload and exact completion reason were not
+  captured by the previous app.
+- Opened the existing analysis DB read-only. SQLite integrity_check
+  returned ok. All 462 rows parsed as JSON. This ruled out malformed
+  stored JSON in the available database at inspection time.
+
+Fix
+- Assemble Ollama NDJSON fragments until a terminal record. Check its
+  finish reason, JSON syntax and response schema before caching or using
+  a candidate. Start structured replies at 640 output tokens, with
+  two shorter-instruction retries capped at 768 and 896 tokens.
+- Recompute individual corrupted JSON/schema entries. Candidate failures
+  leave successful responses in cache and surface candidate time ranges.
+  Show General Mode suggestions with separate labels as needed. The
+  Retry action replays the original request using saved evidence and
+  valid responses. Ollama and Whisper remain local.
+- Rotating diagnostics: PLAYTHRU_DATA/cache/ai-diagnostics.log. Log
+  completion status, token use, processing stage and parse errors.
+
+Real app and Ollama verification
+- AMD Radeon RX 9060 XT, Qwen3-VL 2B Instruct, same 24s controlled natural
+  language fixture used for earlier Hybrid tests. Express, Low Memory,
+  Emotional Moments and Powerful Dialogue with real Whisper transcription.
+- The loopback fixture injected a terminal length event, a stream cut
+  before its terminal record, and invalid inner JSON with a stop event.
+  All-failed run displayed playable General Mode suggestions. Restoring
+  Ollama replies recovered AI output. With one failed candidate, the
+  successful result survived and Retry issued exactly one new request.
+- Deliberately corrupted one cached response in a disposable copy of the
+  test data. The app regenerated only that candidate with one request.
+  Another run recovered automatically on the third attempt.
+- Edge showed failed candidate time ranges and restored AI suggestions
+  using the Retry control. Normal Edge tests played AI previews, trimmed
+  clips and exported portrait and landscape MP4 with original audio.
+  General and Reference Library regression workflows passed.
+- Deep Analysis Action Moments smoke test with real inference completed
+  in 19.73s, 6 requests / 13 screenshots and no response errors. That
+  run returned no suggestion for the requested action; it verifies
+  protocol handling, not action detection accuracy.
+- Measured Express trials: fallback after fault injection 6.33s, peak
+  app tree 664 MiB during cold preprocessing. Real full retry 13.73s;
+  partial-failure run 12.55s; one-candidate retry 9.09s; corrupt-cache
+  regeneration 9.25s; successful automatic recovery 14.12s. Real
+  retries peaked around 91–92 MiB app tree and 1,718 MiB model VRAM.
+  Minimum available RAM in these real inference trials was 2,849 MiB.
+  These controlled fault timings are not a recording-wide speed claim.
+- Automated suite: 22 passed. Replay the real fault tests with
+  tests\ai_recovery_live.py and a local running Ollama model.
+- Final rerun passed including Windows cleanup. An earlier test-only
+  teardown left its SQLite handle open after the assertions passed;
+  the harness now explicitly closes it. Final single-candidate retry
+  took 9.05s and the automatic third-attempt run took 14.11s.
+
+AUTOMATIC SUBTITLES
+- Tested Tesseract 5.4 installed through Windows Package Manager and
+  the existing Faster Whisper Small weights. Whisper ran CPU INT8
+  in a separate process. The subtitle tests blocked any Ollama calls.
+- Whisper: 13 words in a 7s selected interval, 5.55s processing.
+  The first word began at 0.88s relative to the trim, against known
+  voiced audio near 1.0s. End timestamps stayed inside the clip.
+- OCR: a 6s selected interval processed in 1.22s. Detected STAY READY
+  at 0.5–2.5s, MOVE NOW at 3.25–4.25s, and STAY READY again from 5s.
+  Held text generated a single cue and blank gaps stayed blank.
+- Corrected STAY to GO at 0.60–1.24s, deleted READY, and inserted TEAM
+  at 1.35–2.35s. Reloaded the saved edits and appearance in Edge.
+  Verified the overlay during playback and on seek. Edge also
+  generated Whisper captions through the editor.
+- Read the burned pixels back using separate optical checks on both
+  1920x1080 and 1080x1920 MP4. Both showed GO and TEAM at the edited
+  times and kept the gap blank. A disabled preview had no new words
+  in that region. Both exports preserved the 439 Hz test audio tone,
+  and the original recording remained byte-identical.
+- Initial export fixture check misread GO in a wide dark crop and
+  sought between frames in the edit gap. Inspected the rendered frame,
+  then verified with a thresholded text crop and a real frame timestamp.
+- 26 automated tests passed. Existing Edge Reference Library workflow,
+  previews, timestamp adjustments and exports also passed.
+- OCR uses English recognition and sample-based timing. Very short
+  captions and low-contrast or moving subtitle regions can be missed.
+  Words already baked into the source image remain visible.
+- Real checks: tests\subtitles_live.py and tests\subtitles_browser.py.
+- Final rerun passed all 26 automated tests, the subtitle Edge workflow
+  with frame-time region selection, and the existing real AI Agent Edge
+  workflow on the AMD Ollama launcher configuration.
+
+LIVE ACTIVITY MONITOR
+- Bounded, in-memory activity per recent job. At most 100 events and
+  three encoded screenshots per job, for the last three jobs. Oversized
+  screenshot copies are omitted visibly. Collapsing the monitor stops
+  browser polling. Raw inputs and responses are shown only as text or
+  images in the same local authenticated app.
+- General Mode showed FFmpeg decode, Python ranking and a selected
+  highlight. Reference Mode showed real OpenCV matches and timestamps.
+  Tesseract showed STAY READY and its disappearance in a subtitle scan.
+  Whisper showed the real selected-clip dialogue and the missing-track
+  failure was surfaced as an error. FFmpeg emitted during export.
+- Cold Hybrid Qwen run displayed the actual request, verified decoded
+  screenshot data and displayed response fragments while the job was
+  still running. Repeated analysis showed actual cache hits and sent
+  no additional screenshot requests. AI recovery fault integration
+  also preserved completed results and retried only failed candidates.
+- Recorded actual Windows samples from PDH and psutil. Example two-poll
+  result: 14.9 percent system CPU, 1.9 percent busiest GPU engine,
+  3,021,275,136 bytes dedicated GPU use and 5,342,109,696 bytes
+  available RAM. These were point readings, not benchmark averages.
+- 28 automated tests passed. Test assertions were corrected to follow
+  new browser job IDs and to avoid reading detached response bodies
+  after page reloads. No new packages or model weights were installed.
+- The ETA is sampled from job progress. Resource readings and retained
+  technical output are limited by counter availability and retention.
+- Final Edge rerun passed with actual Hybrid and Deep Analysis inference,
+  loaded-model samples during Hybrid, and the separate existing editor
+  workflow with the monitor collapsed. Direct subtitle regression also
+  confirmed edited pixels and original audio in both export orientations.
