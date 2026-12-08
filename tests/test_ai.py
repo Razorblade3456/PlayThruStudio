@@ -16,6 +16,18 @@ import studio
 
 
 class AgentTests(unittest.TestCase):
+    def test_ai_preflight_names_missing_package_and_active_python(self):
+        import sys
+        find_spec=ai.importlib.util.find_spec
+        with patch.object(ai.importlib.util,'find_spec',side_effect=lambda name: None if name=='psutil' else find_spec(name)), \
+                patch.object(studio,'source_for',return_value={'audio':[]}):
+            self.assertIn('psutil',studio.python_status()['missing'])
+            with self.assertRaises(ValueError) as error:
+                studio.start_job('ai',dict(content='Gameplay',preset='Express',categories=['Action Moments']))
+        self.assertIn('psutil',str(error.exception))
+        self.assertIn('SETUP_WINDOWS.bat',str(error.exception))
+        self.assertIn(sys.executable,str(error.exception))
+
     def test_hybrid_quiet_dialogue_and_reference_priority(self):
         opts=ai.options(dict(content='Movie',preset='Express',categories=['Emotional Moments'],
                              candidate_count=1,duration=8,instructions='Find the quiet goodbye'))

@@ -46,7 +46,7 @@ const gib=n=>n==null?'unknown':(n/1073741824).toFixed(1)+' GiB';
 async function refreshSetup(){
   const s=await api('ai-status');aiPreferences=s.feedback;
   const h=s.hardware;
-  $('aiHealth').textContent=[h.cpu+' · '+h.threads+' threads',gib(h.ram)+' RAM',
+  $('aiHealth').textContent=['Python: '+s.python,h.cpu+' · '+h.threads+' threads',gib(h.ram)+' RAM',
     ...h.gpus.map(g=>g.name+' · '+gib(g.vram)+' VRAM'),s.running?'Ollama '+s.version:s.installed?'Ollama installed · start the server':'Ollama unavailable',
     s.missing.length?'Missing packages: '+s.missing.join(', '):'Python packages installed',s.whisper?'Whisper Small installed':'Whisper Small missing',
     ...s.loaded.map(m=>m.name+' · '+(m.size_vram?gib(m.size_vram)+' loaded in VRAM':'CPU allocation'))].join('\n');

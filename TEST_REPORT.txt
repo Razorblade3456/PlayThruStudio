@@ -337,3 +337,28 @@ LIVE ACTIVITY MONITOR
   loaded-model samples during Hybrid, and the separate existing editor
   workflow with the monitor collapsed. Direct subtitle regression also
   confirmed edited pixels and original audio in both export orientations.
+
+WINDOWS PYTHON DEPENDENCY FIX
+- The checked-out launcher selected .venv\Scripts\python.exe and the
+  application reported that exact interpreter. Its psutil was 7.2.2.
+  The standalone system Python 3.12 lacked psutil, OpenCV, Faster
+  Whisper and PySceneDetect. Running the app's dependency check with
+  it reproduced the missing-package condition.
+- Added psutil to core requirements. AI requirements include the core
+  file. Windows setup now installs that complete requirements set,
+  runs pip check, and verifies the app's interpreter and dependencies.
+  Startup and AI Setup show the interpreter. AI jobs preflight their
+  required feature packages and explain how to repair the environment.
+- Ran the batch setup in this checkout and from scratch in a disposable
+  installation. The fresh script installed psutil 7.2.2 and the other
+  application packages, and the launcher selected that new .venv.
+  Imported OpenCV, NumPy, Whisper, SceneDetect and their checked runtime
+  dependencies. Current environment pip check passed. Existing model
+  weights, FFmpeg, Ollama and Tesseract were reused.
+- Automated regression suite: 29 passed, including an isolated
+  missing-psutil check that verifies the error names the interpreter
+  and setup script. Tested from this Windows workspace.
+- Real Edge workflows passed with the installed Qwen and Whisper weights:
+  Hybrid and Deep monitor activity, actual highlight generation, real
+  OCR and Whisper subtitle generation, saved edits, preview playback,
+  and both horizontal and vertical MP4 exports.

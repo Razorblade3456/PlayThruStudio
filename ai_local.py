@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 import sqlite3
 import time
 
@@ -22,7 +23,25 @@ PRESETS = {'Express':('qwen3-vl:2b-instruct',80,2),'Fast':('qwen3-vl:2b-instruct
            'Deep Analysis':('qwen3-vl:4b-instruct',25,5)}
 RATINGS = ['Love It','Decent','Skip']
 INFERENCE = dict(requests=0,screenshots=0)
-PACKAGES = {'scenedetect':'PySceneDetect','faster_whisper':'Faster Whisper','cv2':'OpenCV','psutil':'psutil'}
+VISION_PACKAGES={'cv2':'OpenCV','numpy':'NumPy'}
+WHISPER_PACKAGES={'numpy':'NumPy','faster_whisper':'Faster Whisper','ctranslate2':'CTranslate2',
+                  'av':'PyAV','onnxruntime':'ONNX Runtime','tokenizers':'Tokenizers','huggingface_hub':'Hugging Face Hub'}
+AI_PACKAGES={**VISION_PACKAGES,'psutil':'psutil','scenedetect':'PySceneDetect'}
+PACKAGES={**AI_PACKAGES,**WHISPER_PACKAGES}
+
+
+def missing_packages(packages=PACKAGES):
+    return [label for module,label in packages.items() if importlib.util.find_spec(module) is None]
+
+
+def repair_message(missing):
+    return ('This Python environment is missing: '+', '.join(missing)+'. Run SETUP_WINDOWS.bat in the app folder, then reopen PlayThru Studio. '
+            f'Python in use: {sys.executable}')
+
+
+def require_packages(packages):
+    missing=missing_packages(packages)
+    if missing:raise ValueError(repair_message(missing))
 
 
 @contextlib.contextmanager
@@ -197,7 +216,7 @@ def hardware():
 
 def status(root):
     cfg=preferences(root)
-    result=dict(**cfg,hardware=hardware(),missing=[v for k,v in PACKAGES.items() if not importlib.util.find_spec(k)],
+    result=dict(**cfg,hardware=hardware(),missing=missing_packages(),python=sys.executable,
                 whisper=all((Path(cfg['storage'])/'whisper-small'/f).is_file() for f in ('model.bin','tokenizer.json','config.json')),
                 installed=bool(shutil.which('ollama') or (Path.home()/'AppData/Local/Programs/Ollama/ollama.exe').is_file()),
                 models=[],running=False,loaded=[])
@@ -210,6 +229,7 @@ def status(root):
 
 
 def probe_model(name):
+    require_packages(VISION_PACKAGES)
     import cv2
     import numpy as np
     local_model(name)

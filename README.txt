@@ -2,10 +2,11 @@ PLAYTHRU STUDIO v0.3 — Local gameplay highlight editor
 
 WINDOWS QUICK START
 Run SETUP_WINDOWS.bat, then open START_PLAYTHRU.bat in a fresh window.
-Setup uses winget for Python 3.12 and FFmpeg and pip for OpenCV and NumPy
-in a project-local .venv. Internet is needed only for installation.
+Setup uses winget for Python 3.12 and FFmpeg. It installs the core, AI
+and subtitle Python requirements in a project-local .venv. Internet is
+needed only for missing dependencies.
 For manual setup, put ffmpeg and ffprobe on PATH or in bin next to studio.py,
-create a virtual environment and install opencv-python-headless in it.
+create a virtual environment and install requirements-ai.txt in it.
 Start with .venv\Scripts\python studio.py. Keep the console open.
 
 DETECTION AND REFERENCE LIBRARY
@@ -29,6 +30,17 @@ Pick a game above Import gameplay to use only that profile's references.
    after. Optional activity scoring uses a second pass for ranking clips.
    Settings, screenshots and last selection persist in library.sqlite3 in
    %USERPROFILE%\PlayThruStudio. PLAYTHRU_DATA overrides this location.
+
+PYTHON DEPENDENCIES
+The launcher prefers .venv\Scripts\python.exe in the app folder. When
+that is absent, it falls back to a Python on your PC. The launcher and
+AI Setup display the exact executable in use. If you see a missing
+package message, close the app, run SETUP_WINDOWS.bat from the copy you
+intend to use, then reopen that copy's launcher. If needed, run
+.venv\Scripts\python.exe studio.py --check-dependencies in that folder.
+The setup installs Python packages into the app's .venv. It leaves all
+installed model weights and stored app data in their existing locations.
+Use SETUP_AI_WINDOWS.bat if you also need the optional Ollama runtime.
 
 LOCAL AI AGENT
 General Mode and game profiles work independently of AI packages and models.

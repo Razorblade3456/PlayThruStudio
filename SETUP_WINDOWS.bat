@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-echo Installing free local dependencies for PlayThru Studio.
+echo Installing free local dependencies for PlayThru Studio, including AI and subtitle Python packages.
 choice /M "Install dependencies now"
 if errorlevel 2 exit /b
 if exist ".venv\Scripts\python.exe" goto dependencies
@@ -19,9 +19,14 @@ if errorlevel 1 (
   winget install --id Gyan.FFmpeg -e --source winget
   if errorlevel 1 goto failed
 )
-".venv\Scripts\python.exe" -m pip install --only-binary=:all: -r requirements.txt
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --only-binary=:all: -r requirements-ai.txt
+if errorlevel 1 goto failed
+".venv\Scripts\python.exe" -m pip check
+if errorlevel 1 goto failed
+".venv\Scripts\python.exe" studio.py --check-dependencies
 if errorlevel 1 goto failed
 echo Close this window and double-click START_PLAYTHRU.bat.
+echo If Ollama is missing, run SETUP_AI_WINDOWS.bat to install the optional runtime.
 pause
 exit /b 0
 :failed

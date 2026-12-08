@@ -245,7 +245,10 @@ def render(s,data,preview=False,progress=lambda *a:None):
 def start_job(kind, data, previous=None):
     s=source_for(data.get('source'))
     if kind=='ai':
-        ai_local.options(data)
+        opts=ai_local.options(data)
+        packages=ai_local.AI_PACKAGES
+        if opts['preset']!='Deep Analysis':packages={k:v for k,v in packages.items() if k!='scenedetect'}
+        ai_local.require_packages(packages)
         audio=audio_for(s,data.get('audio'))
         cancel=threading.Event()
     elif kind=='analyze':
@@ -261,7 +264,11 @@ def start_job(kind, data, previous=None):
             with references.database(DATA) as db:
                 opts,templates=references.prepare(db,profile,w,h)
             prepared=(opts,templates,w,h)
-    else: render_options(s,data)
+    else:
+        render_options(s,data)
+        if kind=='subtitles':
+            if data.get('method')=='ocr':ai_local.require_packages(ai_local.VISION_PACKAGES)
+            elif data.get('method')=='whisper':ai_local.require_packages(ai_local.WHISPER_PACKAGES)
     if not BUSY.acquire(blocking=False): raise ValueError('Another job is running. Wait for it to finish.')
     jid=uuid.uuid4().hex
     monitor=activity.begin(jid)
@@ -363,7 +370,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(monitor.snapshot(after) if monitor else {'error':'Activity history expired.'},200 if monitor else 404)
         if path=='/api/ai-resources':
             try: return self.send_json(ai_local.resources())
-            except ImportError: return self.send_json({'error':'Run optional AI setup to enable resource monitoring.'},400)
+            except ImportError: return self.send_json({'error':ai_local.repair_message(['psutil'])},400)
         if path=='/api/ai-status':
             try: return self.send_json(ai_local.status(DATA))
             except Exception as e: return self.send_json({'error':str(e)},400)
@@ -379,7 +386,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/status':
             try: tool('ffmpeg'); tool('ffprobe'); ready=True; msg='FFmpeg ready'
             except ValueError as e: ready=False; msg=str(e)
-            return self.send_json({'ready':ready,'message':msg,'exports':str(EXPORTS)})
+            return self.send_json({'ready':ready,'message':msg,'exports':str(EXPORTS),**python_status()})
         if path.startswith('/api/job/'):
             with LOCK: job=JOBS.get(path.split('/')[-1]); result=dict(job) if job else None
             return self.send_json(result or {'error':'Job not found'},200 if result else 404)
@@ -436,8 +443,31 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e: self.send_json({'error':str(e)},400)
 
 
+def python_status():
+    missing=ai_local.missing_packages()
+    return {'python':sys.executable,'missing':missing,
+            'dependency_message':ai_local.repair_message(missing) if missing else ''}
+
+
 def main():
-    ap=argparse.ArgumentParser(); ap.add_argument('--port',type=int,default=0); ap.add_argument('--no-browser',action='store_true'); args=ap.parse_args()
+    ap=argparse.ArgumentParser()
+    ap.add_argument('--port',type=int,default=0)
+    ap.add_argument('--no-browser',action='store_true')
+    ap.add_argument('--check-dependencies',action='store_true')
+    args=ap.parse_args()
+    status=python_status()
+    if args.check_dependencies:
+        print('Python in use: '+status['python'])
+        if status['missing']:print(status['dependency_message'],file=sys.stderr)
+        try:
+            tool('ffmpeg')
+            tool('ffprobe')
+        except ValueError as exc:
+            print(exc,file=sys.stderr)
+            raise SystemExit(1)
+        if status['missing']:raise SystemExit(1)
+        print('Python dependencies and FFmpeg are ready.')
+        return
     CACHE.mkdir(parents=True,exist_ok=True); EXPORTS.mkdir(parents=True,exist_ok=True)
     # Remove old preview files only, never recordings or exports.
     for p in CACHE.glob('preview_*.mp4'):
@@ -445,7 +475,8 @@ def main():
             if time.time()-p.stat().st_mtime>7*86400: p.unlink()
         except OSError: pass
     server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler)
-    url=f'http://127.0.0.1:{server.server_port}/'; print(f'PlayThru Studio: {url}\nKeep this window open. Ctrl+C to stop.',flush=True)
+    url=f'http://127.0.0.1:{server.server_port}/'; print(f'PlayThru Studio: {url}\nPython in use: {status["python"]}\nKeep this window open. Ctrl+C to stop.',flush=True)
+    if status['missing']:print(status['dependency_message'],file=sys.stderr,flush=True)
     if not args.no_browser: threading.Timer(.3,lambda:webbrowser.open(url)).start()
     try: server.serve_forever()
     except KeyboardInterrupt: pass

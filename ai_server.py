@@ -12,6 +12,7 @@ import studio
 
 
 def main():
+    ai_local.require_packages({'psutil':'psutil'})
     executable=shutil.which('ollama') or Path.home()/'AppData/Local/Programs/Ollama/ollama.exe'
     if not Path(executable).is_file():
         raise ValueError('Run SETUP_AI_WINDOWS.bat to install Ollama.')

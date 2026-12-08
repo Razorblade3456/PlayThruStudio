@@ -1,1 +1,2 @@
 opencv-python-headless>=4.11,<6
+psutil>=6,<8

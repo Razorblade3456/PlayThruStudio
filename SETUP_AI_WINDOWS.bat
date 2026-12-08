@@ -1,9 +1,12 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-if not exist ".venv\Scripts\python.exe" call SETUP_WINDOWS.bat
+if not exist ".venv\Scripts\python.exe" (
+  call SETUP_WINDOWS.bat
+  if errorlevel 1 goto failed
+)
 if not exist ".venv\Scripts\python.exe" goto failed
-".venv\Scripts\python.exe" -m pip install --only-binary=:all: -r requirements-ai.txt
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --only-binary=:all: -r requirements-ai.txt
 if errorlevel 1 goto failed
 ".venv\Scripts\python.exe" -m pip check
 if errorlevel 1 goto failed
