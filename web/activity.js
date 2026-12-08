@@ -11,6 +11,8 @@ function followActivity(id){
   for(const key of ['activityLog','activityHighlights','activityImages','activityPrompt','activityResponse'])$(key).replaceChildren();
   $('activitySummary').textContent=$('activityTask').textContent='Starting';
   $('activityShots').hidden=true;
+  $('activitySearch').hidden=true;
+  $('activityRegions').hidden=true;
   $('activityCache').textContent='0';
   $('activityTool').textContent='Python';
   $('activityTiming').textContent='—';
@@ -33,6 +35,15 @@ function updateActivity(data){
   $('activityTool').textContent=data.tool;
   $('activityTask').textContent=data.task+' · '+data.progress+'%';
   $('activityCache').textContent=String(data.cache_hits);
+  const regions=data.regions;
+  $('activityRegions').hidden=!regions;
+  if(regions)paintRegions($('activityRegions'),regions.regions,regions.duration);
+  const s=data.search;
+  $('activitySearch').hidden=!s;
+  if(s){
+    $('activitySearchTotals').textContent=`${s.requested} requested · ${s.discovered} discovered · ${s.analyzed} analyzed · ${s.rejected} rejected · ${s.accepted} accepted${s.failed?' · '+s.failed+' incomplete':''} · ${s.additional} reviewed in additional search${s.remaining?' · '+s.remaining+' remaining':''}`;
+    $('activitySearchReasons').textContent=Object.entries(s.reasons).map(([reason,count])=>`${count} × ${reason}`).join(' · ');
+  }
   const remaining=data.status!=='running'?'':data.remaining==null?' · estimating remaining time':' · about '+fmt(data.remaining)+' remaining';
   $('activityTiming').textContent=fmt(data.elapsed)+' elapsed'+remaining;
   const logBottom=monitorLog.scrollHeight-monitorLog.clientHeight-monitorLog.scrollTop<28;
@@ -53,7 +64,7 @@ function updateActivity(data){
   for(const item of data.images){
     $('activityShots').hidden=false;
     const img=document.createElement('img');
-    img.alt='Screenshot sent to Ollama';
+    img.alt='Frame examined by the active tool';
     img.title=monitorClock.format(new Date(item.time*1000));
     img.src='data:image/'+(item.image.startsWith('iVBOR')?'png':'jpeg')+';base64,'+item.image;
     gallery.append(img);

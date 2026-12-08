@@ -58,7 +58,7 @@ def execute(file,opts,audio=None,cancel=False):
         return
     if final['state']!='done':raise RuntimeError(final['message'])
     result=final['result']
-    print('Cache hits',result['cache_hits'],'scenes',result['scenes'],flush=True)
+    print('Cache hits',result['cache_hits'],'scenes or shortlisted',result.get('scenes',result.get('shortlisted')),result['inference'],flush=True)
     for c in result['clips']:
         print(json.dumps({k:v for k,v in c.items() if k!='thumbnail'},ensure_ascii=True),flush=True)
         assert .25<=c['end']-c['start']<=180 and 0<=c['start']<c['end']<=source['duration']+.001
@@ -99,4 +99,5 @@ if __name__=='__main__':
             subprocess.run([studio.tool('ffmpeg'),'-v','error','-f','lavfi','-i','color=c=navy:s=320x180:r=2:d=3600','-c:v','libx264','-threads','2','-preset','ultrafast',str(path)],check=True)
         r=execute(path,dict(instructions='Find an outdoor landscape with waterfalls. Exclude solid color screens.',low_memory=args.low),audio='none')
         assert not r['clips'],'Solid-color negative control received a suggestion.'
+        assert r['search']['rejected'] and r['inference']['requests']==0,r['search']
 

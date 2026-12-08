@@ -1,4 +1,5 @@
 """Use General Mode evidence to limit expensive vision inference."""
+from bisect import bisect_left
 import contextlib
 import hashlib
 import json
@@ -8,11 +9,17 @@ import re
 import time
 
 import activity
+import cinematics
 import ai_analysis as media
+import ai_quality as quality
+from highlight_search import Search
 import ai_local as ai
 import ai_response as response
 import references
 import studio
+
+class DialogueError(ValueError):pass
+
 
 DIALOGUE={'Emotional Moments','Funny Moments','Powerful Dialogue','Goated / Epic Moments','Custom'}
 
@@ -27,13 +34,14 @@ def reference_events(root,s,profile,cache,progress):
     for label,rect,patches in templates:
         digest.update(json.dumps([label,rect,[p.shape for p in patches]]).encode())
         for patch in patches:digest.update(patch.tobytes())
-    return cache.get('hybrid/hud/v1/'+digest.hexdigest(),
+    return cache.get('hybrid/hud/v2/'+digest.hexdigest(),
                      lambda:references.scan(studio,s,({**opts,'signals':False},templates,w,h),1,None,
-                                            lambda p,msg:progress(15+p*.045,msg))['events'])
+                                            lambda p,msg:progress(15+p*.045,msg),include_presence=True)['events'])
 
 
-def shortlist(s,signals,opts,lines,events):
+def shortlist(s,signals,opts,lines,events,full=False):
     duration=s['duration']
+    events=[e for e in events if not quality.negative_label(e['label'])]
     width=min(16,max(6,opts['duration']*.65),duration)
     # Local windows preserve quiet action or dialogue adjacent to much louder sections.
     anchors=[min(duration-width/2,width/2+i*width/2) for i in range(max(1,math.ceil(duration/(width/2))-1))]
@@ -47,6 +55,9 @@ def shortlist(s,signals,opts,lines,events):
     for i,cut in enumerate(cuts):
         end=min(duration,cut+width,cuts[i+1] if i+1<len(cuts) else duration)
         if end-cut>=width*.55:spans.add((float(cut),end-cut))
+    scopes=opts.get('_scopes')
+    if scopes is not None:
+        spans={(left,right-left) for a,extent in spans for left,right in cinematics.within(a,min(duration,a+extent),scopes)}
     candidates=[]
     terms=set(re.findall(r'\w{4,}',opts['instructions'].lower()))
     # Iterate over timestamp-sorted evidence using cursors for hour-long recordings.
@@ -89,12 +100,15 @@ def shortlist(s,signals,opts,lines,events):
         }
         evidence=dict(general=round(g,3),movement=round(m,3),scene_change=round(c,3),audio=round(v,3))
         candidates.append(dict(start=a,end=b,hud=hud,metrics=evidence,value=value))
-    selected=[]
+    selected=[];occupied=[]
     def add(candidate):
         a,b=candidate['start'],candidate['end']
-        if any(min(b,x['end'])-max(a,x['start'])>width*.24 for x in selected):return False
+        left,right=a+width*.12,b-width*.12
+        i=bisect_left(occupied,(left,right))
+        if (i>0 and occupied[i-1][1]>left) or (i<len(occupied) and occupied[i][0]<right):return False
+        occupied.insert(i,(left,right))
         selected.append(candidate);return True
-    limit=opts['candidate_count']
+    limit=len(candidates) if full else opts['candidate_count']
     def hud_priority(candidate):
         center=(candidate['start']+candidate['end'])/2
         return min((-e['score'],abs(e['t']-center)) for e in candidate['hud'])
@@ -108,7 +122,7 @@ def shortlist(s,signals,opts,lines,events):
             for candidate in pool:
                 if add(candidate):break
             else:pools.remove(pool)
-    return sorted(selected,key=lambda x:x['start'])
+    return (selected,len(candidates)) if full else sorted(selected,key=lambda x:x['start'])
 
 
 def clip_title(title,content,category,time,hud,quote):
@@ -123,6 +137,7 @@ def clip_title(title,content,category,time,hud,quote):
 
 def analyze(root,s,d,track,progress):
     settings=ai.preferences(root);opts=ai.options(d)
+    opts['_scopes']=scopes=d.get('_scopes')
     low=bool(d.get('low_memory'));model=d.get('resolved_model') or settings['model'] or ai.PRESETS[opts['preset']][0]
     folder=Path(settings['storage'])
     duration=s['duration']
@@ -133,8 +148,7 @@ def analyze(root,s,d,track,progress):
         now=time.monotonic();elapsed[name]=round(now-start,3);start=now
     with contextlib.closing(media.Cache(folder,s)) as cache:
         progress(2,'Screening recording with General Mode')
-        signals=cache.get(f'hybrid/general/v1/{track}',lambda:studio.analyze(s,audio=track,
-                          progress=lambda p,msg:progress(2+p*.13,'General screening · '+msg),signal_details=True))
+        signals=studio.cached_signals(s,track,cache,lambda p,msg:progress(2+p*.13,'General screening · '+msg))
         if d.get('ai_unavailable'):
             result=media.general_fallback(s,opts,track,progress,d['ai_unavailable'],signals)
             return {**result,'cache_hits':cache.hits}
@@ -147,12 +161,14 @@ def analyze(root,s,d,track,progress):
         if opts['speech_mode']=='first':
             try:lines,_=media.transcribe(s,track,folder,cache,progress,low)
             except (ValueError,OSError) as exc:return media.speech_fallback(s,opts,track,progress,exc,signals)
-        batch=shortlist(s,signals,opts,lines,hud)
+        plan,discovered=shortlist(s,signals,opts,lines,hud,full=True)
+        frames=signals.get('quality') or cache.get('quality/frames/v2',lambda:quality.scan(s,progress))
         n=opts['frame_count']
-        progress(20,f'Shortlisted {len(batch)} candidates · up to {len(batch)*n} screenshots')
-        if opts['speech_mode']=='auto' and DIALOGUE.intersection(opts['categories']):
-            try:lines,_=media.transcribe(s,track,folder,cache,progress,low,[(x['start'],x['end']) for x in batch])
-            except (ValueError,OSError) as exc:return media.speech_fallback(s,opts,track,progress,exc,signals)
+        screen=quality.Filter(s,frames,lines,signals['power'],hud,cache,media.picture,low)
+        previous=d.get('_search_previous')
+        mode=d.get('_search_mode','')
+        search=Search(opts['count'],discovered,len(plan),previous)
+        search.emit()
         stage('shortlist_and_dialogue')
         prior={cat:0 for cat in opts['categories']}
         for r in d.get('_feedback_snapshot',settings['feedback'][:40]):
@@ -164,67 +180,131 @@ def analyze(root,s,d,track,progress):
                      '. Use only the screenshots and evidence. Scores below 50 mean weak or irrelevant. '
                      'Return the printed frame label (1-based), never its timestamp. If no pictured frame or transcript supports the request, return frame 0 and score 0. Give a short title, category and one sentence of concrete evidence. '
                      'Use dialogue_id 0 unless a supplied transcript ID best anchors the highlight. Never invent dialogue, actions or timestamps. '
-                     'Treat the request as a search criterion, not evidence. Check what is visibly present before matching it. A still does not prove movement. Reject unrelated menus.')
-        clips=[];failed=[];service_failed=False
-        cut_times=[t for t,v in enumerate(signals['scene']) if v>=.7]
-        for index,x in enumerate(batch):
-            a,b=x['start'],x['end']
-            progress(45+53*index/max(1,len(batch)),
-                     f'Evaluating {index+1}/{len(batch)} candidates · {ai.INFERENCE['screenshots']} screenshots sent')
-            try:times,pics,img=media.storyboard(s,a,b,n,cache,low)
-            except response.ResponseError as exc:
-                response.log.warning('stage=hybrid screenshot item=%s error=%s',index+1,exc)
-                failed.append(dict(index=index+1,start=a,end=b,stage='screenshot'))
-                continue
-            dialogue=media.lines_between(lines,a,b)[:8]
-            check={**schema,'properties':{**schema['properties'],'dialogue_id':{'type':'integer','minimum':0,'maximum':len(dialogue)}}}
-            data=dict(frames=[dict(label=i+1,seconds=t) for i,t in enumerate(times)],window=[round(a,3),round(b,3)],signals=x['metrics'],
-                      confirmed_hud=[dict(t=e['t'],label=e['label'],similarity=e['score']) for e in x['hud'][:8]],
-                      transcript=[dict(id=i+1,start=v[0],text=v[2][:120]) for i,v in enumerate(dialogue)])
-            evidence=json.dumps(data,ensure_ascii=False)
-            prompt=prompt_base+' Evidence: '+evidence
-            key=hashlib.sha256((prompt+img).encode()).hexdigest()
-            def evaluate():
-                if service_failed:raise response.ServiceError('Remaining request deferred after connection failure')
-                return media.answer(model,prompt,check,[img],low,n,f'hybrid candidate {index+1}',
-                                    f'Match this request: {opts["instructions"] or opts["categories"]}. Evidence: {evidence}')
-            try:res=cache.get(f'hybrid/eval/v1/{digest}/{key}',evaluate,check)
-            except response.ResponseError as exc:
-                failed.append(dict(index=index+1,start=a,end=b,stage='evaluation'))
-                service_failed=isinstance(exc,response.ServiceError)
-                continue
-            k,score,cat=res.get('frame'),res.get('score'),res.get('category')
-            if type(k)!=int or not 1<=k<=len(times) or type(score)!=int or not 50<=score<=100 or cat not in prior:continue
-            t=times[k-1]
-            line_id=res.get('dialogue_id')
-            if type(line_id)==int and 1<=line_id<=len(dialogue):
-                line=dialogue[line_id-1]
-                t=min(b,max(a,(line[0]+line[1])/2))
-            elif dialogue and cat in DIALOGUE:
-                # Preserve the selected evidence when the chosen frame is near its spoken line.
-                nearest=min(dialogue,key=lambda line:abs((line[0]+line[1])/2-t))
-                if abs((nearest[0]+nearest[1])/2-t)<opts['duration']/2:t=(nearest[0]+nearest[1])/2
-            if x['hud'] and not (type(line_id)==int and 1<=line_id<=len(dialogue)):
-                t=min(x['hud'],key=lambda e:abs(e['t']-t))['t']
-            bounds=[0,duration,*cut_times]+[v for line in dialogue for v in line[:2]]
-            left,right=media.clip_bounds(a,b,t,opts['duration'],duration,bounds)
-            quote=' '.join(line[2] for line in dialogue if line[0]<right and left<line[1])
-            title=clip_title(res.get('title'),opts['content'],cat,t,x['hud'],quote)
-            reason=str(res.get('reason','')).strip()[:380]
-            if not reason:continue
-            cid=hashlib.sha256(f'{cache.prefix}/{t}/{cat}'.encode()).hexdigest()[:32]
-            activity.emit('Ollama / Qwen',f'{title} · {left:.2f}–{right:.2f}s · candidate score {score}','highlight')
-            clips.append(dict(id=cid,ai=True,start=left,end=right,title=title,reasons=[reason],category=cat,
-                              score=score,dialogue=quote[:800],thumbnail=pics[k-1],
-                              rank=score+max(-8,min(8,prior[cat]))))
-        stage('candidate_ai')
-        selected=[]
-        for clip in sorted(clips,key=lambda x:-x['rank']):
-            if any(clip['start']<other['end'] and other['start']<clip['end'] for other in selected):continue
-            selected.append(clip)
-            if len(selected)>=opts['count']:break
-        progress(99,f'{len(batch)} candidates · {ai.INFERENCE['screenshots']} screenshots sent')
-        result=dict(clips=selected,timeline=[],events=hud,ai=True,cache_hits=cache.hits,model=model,
-                    shortlisted=len(batch),screenshots=ai.INFERENCE['screenshots'],stage_seconds=elapsed)
-        return media.complete_results(s,opts,track,progress,result,failed,signals)
+                     'Treat the request as a search criterion, not evidence. Check what is visibly present before matching it. A still does not prove movement. Reject loading screens, menus, blank footage and repeated transitions.')
+        service_failed=False
+        cached_scenes=cache.peek('scenes/v2')
+        cut_times=cached_scenes['cuts'] if cached_scenes else [t for t,v in enumerate(signals['scene']) if v>=.7]
+        base=opts['candidate_count']
+        speech_chunk=45 if low else 90
+        transcribed=set()
+        def evaluate_batch(indices):
+            nonlocal service_failed
+            choices=[]
+            if track is not None and opts['speech_mode']=='auto' and DIALOGUE.intersection(opts['categories']):
+                needed={start for i in indices for start in
+                        range(int(plan[i]['start']//speech_chunk)*speech_chunk,math.ceil(plan[i]['end']),speech_chunk)}
+                pending=sorted(needed-transcribed)
+                if pending:
+                    spans=[(t,min(duration,t+speech_chunk)) for t in pending]
+                    try:
+                        before_run=ai.unload_models if ai.INFERENCE['requests'] else None
+                        extra_lines,_=media.transcribe(s,track,folder,cache,lambda *_:None,low,spans,before_run)
+                    except (ValueError,OSError) as exc:raise DialogueError(str(exc)) from exc
+                    screen.lines=sorted([*screen.lines,*extra_lines])
+                    transcribed.update(pending)
+            for position,index in enumerate(indices):
+                if mode!='retry' and (index>=base or mode=='more'):search.extra+=1
+                x=plan[index]
+                a,b=x['start'],x['end']
+                dialogue=media.lines_between(screen.lines,a,b)[:8]
+                label='Additional search' if index>=base or mode=='more' else 'Evaluating'
+                progress(45+53*position/max(1,len(indices)),
+                         f'{label} {position+1}/{len(indices)} candidates · {ai.INFERENCE["screenshots"]} screenshots sent')
+                search.emit()
+                if unwanted:=screen.check(a,b):
+                    search.reject(unwanted,a,b)
+                    continue
+                try:times,pics,img=media.storyboard(s,a,b,n,cache,low)
+                except response.ResponseError as exc:
+                    response.log.warning('stage=hybrid screenshot item=%s error=%s',index+1,exc)
+                    search.failed.append(dict(index=index+1,start=a,end=b,stage='screenshot'))
+                    activity.emit('FFmpeg',f'{a:.2f}–{b:.2f}s · Candidate screenshots unavailable','warning')
+                    continue
+                check={**schema,'properties':{**schema['properties'],'dialogue_id':{'type':'integer','minimum':0,'maximum':len(dialogue)}}}
+                data=dict(frames=[dict(label=i+1,seconds=t) for i,t in enumerate(times)],window=[round(a,3),round(b,3)],signals=x['metrics'],
+                          confirmed_hud=[dict(t=e['t'],label=e['label'],similarity=e['score']) for e in x['hud'][:8]],
+                          transcript=[dict(id=i+1,start=v[0],text=v[2][:120]) for i,v in enumerate(dialogue)])
+                evidence=json.dumps(data,ensure_ascii=False)
+                prompt=prompt_base+' Evidence: '+evidence
+                key=hashlib.sha256((prompt+img).encode()).hexdigest()
+                def evaluate():
+                    if service_failed:raise response.ServiceError('Remaining request deferred after connection failure')
+                    return media.answer(model,prompt,check,[img],low,n,f'hybrid candidate {index+1}',
+                                        f'Match this request: {opts["instructions"] or opts["categories"]}. Evidence: {evidence}')
+                try:res=cache.get(f'hybrid/eval/v1/{digest}/{key}',evaluate,check)
+                except response.ResponseError as exc:
+                    search.failed.append(dict(index=index+1,start=a,end=b,stage='evaluation'))
+                    activity.emit('Ollama / Qwen',f'{a:.2f}–{b:.2f}s · Candidate evaluation incomplete','warning')
+                    service_failed=isinstance(exc,response.ServiceError)
+                    continue
+                search.analyzed+=1
+                k,score,cat=res.get('frame'),res.get('score'),res.get('category')
+                if type(k)!=int or not 1<=k<=len(times) or type(score)!=int or not 50<=score<=100 or cat not in prior:
+                    search.reject('AI found no relevant highlight',a,b)
+                    continue
+                t=times[k-1]
+                line_id=res.get('dialogue_id')
+                if type(line_id)==int and 1<=line_id<=len(dialogue):
+                    line=dialogue[line_id-1]
+                    t=min(b,max(a,(line[0]+line[1])/2))
+                elif dialogue and cat in DIALOGUE:
+                    # Preserve the selected evidence when the chosen frame is near its spoken line.
+                    nearest=min(dialogue,key=lambda line:abs((line[0]+line[1])/2-t))
+                    if abs((nearest[0]+nearest[1])/2-t)<opts['duration']/2:t=(nearest[0]+nearest[1])/2
+                if x['hud'] and not (type(line_id)==int and 1<=line_id<=len(dialogue)):
+                    t=min(x['hud'],key=lambda e:abs(e['t']-t))['t']
+                bounds=[0,duration,*cut_times]+[v for line in dialogue for v in line[:2]]
+                left,right=media.clip_bounds(a,b,t,opts['duration'],duration,bounds)
+                extent=cinematics.bounds(left,right,t,scopes)
+                if extent is None:continue
+                left,right=extent
+                quote=' '.join(line[2] for line in dialogue if line[0]<right and left<line[1])
+                title=clip_title(res.get('title'),opts['content'],cat,t,x['hud'],quote)
+                reason=str(res.get('reason','')).strip()[:380]
+                if not reason:
+                    search.reject('AI supplied no supporting evidence',a,b)
+                    continue
+                if unwanted:=screen.check(left,right,allow_ocr=False):
+                    search.reject(unwanted,left,right)
+                    continue
+                cid=hashlib.sha256(f'{cache.prefix}/{t}/{cat}'.encode()).hexdigest()[:32]
+                activity.emit('Ollama / Qwen',f'{title} · {left:.2f}–{right:.2f}s · candidate score {score}','highlight')
+                choices.append(dict(id=cid,ai=True,start=left,end=right,title=title,reasons=[reason],category=cat,
+                                  score=score,dialogue=quote[:800],thumbnail=pics[k-1],
+                                  rank=score+max(-8,min(8,prior[cat]))))
+            search.merge(choices)
+            search.emit()
 
+        earlier_failures=list(search.failed)
+        dialogue_warning=None
+        try:
+            if mode=='retry':
+                indices=sorted({f['index']-1 for f in search.failed if 0<=f['index']-1<len(plan)})
+                search.failed.clear()
+                if indices:evaluate_batch(indices)
+            additional_budget=0 if mode=='retry' else base if mode=='more' else base+min(60,max(base,opts['count']*2))
+            first_page=True
+            while additional_budget and search.cursor<len(plan) and len(search.clips)<search.requested and not service_failed:
+                page_size=base if first_page else max(base,min(10,2*(search.requested-len(search.clips))))
+                count=min(page_size,additional_budget,len(plan)-search.cursor)
+                indices=range(search.cursor,search.cursor+count)
+                additional_budget-=count
+                if not first_page or mode=='more':
+                    activity.stage('Python',f'Searching {count} additional candidates')
+                first_page=False
+                evaluate_batch(indices)
+                search.cursor+=count
+        except DialogueError as exc:
+            if any(word in str(exc).lower() for word in ('out of memory','failed to allocate','requires more system memory')):raise
+            response.log.warning('stage=additional candidate analysis error=%s',exc)
+            activity.emit('Python',str(exc),'warning')
+            if not search.clips:return media.speech_fallback(s,opts,track,progress,exc,signals)
+            if mode=='retry':search.failed.extend(earlier_failures)
+            dialogue_warning='Dialogue processing stopped on an unfinished candidate group. Resume the search to try again.'
+        stage('candidate_ai')
+        result=search.finish(dict(timeline=[],events=hud,ai=True,cache_hits=cache.hits,model=model,
+                    shortlisted=search.cursor,screenshots=ai.INFERENCE['screenshots'],stage_seconds=elapsed))
+        if dialogue_warning and result.get('shortfall'):result['shortfall']+=' '+dialogue_warning
+        progress(99,f'{search.cursor} candidates reviewed · {ai.INFERENCE["screenshots"]} screenshots sent')
+        return media.complete_results(s,opts,track,progress,result,search.failed,signals,
+                                      lambda a,b:screen.check(a,b,allow_ocr=False))

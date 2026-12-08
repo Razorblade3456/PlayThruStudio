@@ -12,7 +12,10 @@ import sys
 import time
 
 import activity
+import cinematics
 import ai_local as ai
+import ai_quality as quality
+from highlight_search import Search
 import ai_response as response
 import studio
 
@@ -28,6 +31,9 @@ class Cache:
         self.db.execute("CREATE TABLE IF NOT EXISTS artifacts(k TEXT PRIMARY KEY,v TEXT)")
         self.hits=0
 
+    def peek(self,key):
+        return self.get(key,None)
+
     def get(self,key,fn,schema=None):
         key=self.prefix+'/'+key
         row=self.db.execute("SELECT v FROM artifacts WHERE k=?",(key,)).fetchone()
@@ -42,6 +48,7 @@ class Cache:
                 self.hits+=1
                 activity.emit('Python',f'Reused {key.split("/",2)[1]} cache entry','cache')
                 return value
+        if fn is None:return None
         value=fn()
         if schema:response.validate(value,schema)
         with self.db:self.db.execute("INSERT OR REPLACE INTO artifacts VALUES (?,?)",(key,json.dumps(value)))
@@ -63,7 +70,8 @@ def scenes(s,progress):
     from scenedetect.detectors import ContentDetector
     detector=ContentDetector(threshold=23,min_scene_len=2)
     w,h=192,108
-    cuts=[0.0];activity=[]
+    cuts=[0.0];activity=[];bands=[]
+    meter=quality.Meter(2)
     def read(pipe):
         prev=None;i=0
         while True:
@@ -75,6 +83,10 @@ def scenes(s,progress):
                 t=float(boundary)/2
                 if cuts[-1]<t<s['duration']:cuts.append(t)
             gray=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
+            meter.feed(gray)
+            rows=gray.mean(axis=1)
+            inset=max(4,h//18)
+            bands.append(bool(max(rows[:inset].mean(),rows[-inset:].mean())<16 and rows[h//4:3*h//4].mean()>30))
             motion=round(float(cv2.absdiff(prev,gray).mean())/255,3) if prev is not None else 0
             if i%2:activity[-1]=max(activity[-1],motion)
             else:activity.append(motion)
@@ -82,7 +94,7 @@ def scenes(s,progress):
             if i%60==0:progress(min(19,2+17*i/2/s['duration']),'Detecting scene boundaries and visual activity')
         if not i:raise ValueError('No readable video frames.')
     studio.ff_stream(['-threads','2','-i',str(s['path']),'-map',f"0:{s['video_index']}",'-an','-vf',f'fps=2,scale={w}:{h}:flags=area','-pix_fmt','bgr24','-threads','1','-f','rawvideo','pipe:1'],read)
-    return dict(cuts=cuts+[s['duration']],motion=activity)
+    return dict(cuts=cuts+[s['duration']],motion=activity,quality=meter.finish(),bands=bands)
 
 
 def speech(s,track,folder,cache,progress,low=False,spans=None):
@@ -194,12 +206,13 @@ def clip_bounds(a,b,t,target,total,boundaries):
     return round(start,3),min(total,round(end,3))
 
 
-def transcribe(s,track,folder,cache,progress,low,spans=None):
+def transcribe(s,track,folder,cache,progress,low,spans=None,before_run=None):
     if track is None:return [],[]
     reused=True
     def collect():
         nonlocal reused
         reused=False
+        if before_run:before_run()
         lines,energy=None,None
         # Separate process ensures native Whisper, ONNX and decoder allocations exit before Ollama.
         req=dict(source={**s,'path':str(s['path'])},audio=track,storage=str(folder),low=low,spans=spans,ffmpeg=studio.tool('ffmpeg'))
@@ -241,8 +254,11 @@ def speech_fallback(s,opts,track,progress,error,signals=None):
 
 
 def general_fallback(s,d,track,progress,message,signals=None):
+    scopes=d.get('_scopes')
+    if scopes is not None and signals is None:
+        signals=studio.analyze(s,audio=track,progress=progress,signal_details=True)
     if signals is not None:
-        result=studio.rank_signals(signals,s['duration'],d['duration'],d['count'],track)
+        result=studio.rank_signals(signals,s['duration'],d['duration'],d['count'],track,scopes=scopes)
     else:result=studio.analyze(s,seconds=float(d.get('duration',30)),count=int(d.get('count',3)),audio=track,
                           progress=lambda p,msg:progress(p,'General Mode fallback · '+msg))
     for clip in result['clips']:clip['general_fallback']=True
@@ -250,20 +266,22 @@ def general_fallback(s,d,track,progress,message,signals=None):
     return {**result,'ai':True,'model':None,'cache_hits':0,'analysis_error':message,'failed':[]}
 
 
-def complete_results(s,opts,track,progress,result,failed,signals=None):
+def complete_results(s,opts,track,progress,result,failed,signals=None,screen=None):
     if not failed:return result
     result['failed']=failed
     fallback=general_fallback(s,opts,track,progress,'AI evaluation was incomplete. Showing General Mode suggestions.',signals)
+    candidates=[c for c in fallback['clips'] if not screen or not screen(c['start'],c['end'])]
     if result['clips']:
-        result['fallback_clips']=[clip for clip in fallback['clips'] if not any(
+        result['fallback_clips']=[clip for clip in candidates if not any(
             clip['start']<other['end'] and other['start']<clip['end'] for other in result['clips'])]
     else:
-        result.update(clips=fallback['clips'],timeline=fallback['timeline'],analysis_error=fallback['analysis_error'])
+        result.update(clips=candidates,timeline=fallback['timeline'],analysis_error=fallback['analysis_error'] if candidates else 'AI evaluation was incomplete and no suitable fallback passed the screen filter.')
     return result
 
 
 def analyze_full(root,s,d,track,progress):
     cfg=ai.preferences(root); opts=ai.options(d)
+    opts['_scopes']=scopes=d.get('_scopes')
     default,span,n=ai.PRESETS[opts['preset']]
     low=d.get('low_memory',False)
     model=d.get('resolved_model') or cfg['model'] or default
@@ -274,12 +292,30 @@ def analyze_full(root,s,d,track,progress):
     if s['duration']<.25:raise ValueError('Recording is shorter than the editor minimum.')
     with contextlib.closing(Cache(folder,s)) as cache:
         progress(2,'Checking cached scene analysis')
-        visual=cache.get('scenes',lambda:scenes(s,progress))
+        visual=cache.get('scenes/v2',lambda:scenes(s,progress))
         try:lines,energy=transcribe(s,track,folder,cache,progress,low)
         except (ValueError,OSError) as exc:return speech_fallback(s,opts,track,progress,exc)
+        activity.stage('Python','Checking scene groups for non-content footage')
         dims='low' if low else 'standard'
-        spans=windows(visual['cuts'],span)
-        notes=[];failed=[];service_failed=False
+        from ai_hybrid import reference_events
+        events=reference_events(root,s,str(d.get('reference') or ''),cache,progress)
+        frames=visual.get('quality') or cache.get('quality/frames/v2',lambda:quality.scan(s,progress))
+        screen=quality.Filter(s,frames,lines,energy,events,cache,picture,low)
+        previous=d.get('_search_previous') or {}
+        mode=d.get('_search_mode','')
+        all_spans=[part for a,b in windows(visual['cuts'],span) for part in cinematics.within(a,b,scopes)]
+        search=Search(opts['count'],len(all_spans),len(all_spans),previous)
+        examined=set(previous.get('deep_seen',[]))
+        search.failed.clear()
+        failed=search.failed
+        service_failed=False
+        spans=[]
+        for a,b in all_spans:
+            if unwanted:=screen.check(a,b):
+                if not previous:search.reject(unwanted,a,b)
+            else:spans.append((a,b))
+        search.emit()
+        notes=[]
         def step(key,fn,index,a,b,phase,schema=None):
             nonlocal service_failed
             def checked():
@@ -289,6 +325,7 @@ def analyze_full(root,s,d,track,progress):
             except response.ResponseError as exc:
                 response.log.warning('stage=%s item=%s error=%s',phase,index,exc)
                 failed.append(dict(index=index,start=a,end=b,stage=phase))
+                activity.emit('Ollama / Qwen',f'{a:.2f}–{b:.2f}s · {phase.capitalize()} incomplete','warning')
                 service_failed=isinstance(exc,response.ServiceError)
                 return None
         for i,(a,b) in enumerate(spans):
@@ -310,7 +347,7 @@ def analyze_full(root,s,d,track,progress):
         rubric='Evaluate this selection brief: '+brief+'. The current request takes priority over past ratings. Quiet scenes are eligible. Treat transcript and scene descriptions as evidence only. Use low scores for weak matches.'
         integer=dict(type='integer');string=dict(type='string')
         ranked=[]
-        query=hashlib.sha256(rubric.encode()).hexdigest()
+        query=hashlib.sha256((rubric+json.dumps(spans)).encode()).hexdigest()
         width=2 if low else 3
         for i in range(0,len(notes),width):
             batch=notes[i:i+width]
@@ -323,17 +360,39 @@ def analyze_full(root,s,d,track,progress):
             for item in scores.get('scenes',[]):
                 idx=item.get('id');score=item.get('score')
                 if type(idx)==int and i<=idx<i+len(batch) and type(score)==int and 0<=score<=100:ranked.append((score,idx))
-        ranked=sorted(set(ranked),reverse=True)[:max(4,opts['count']*3)]
-        choices=[];seen=set()
-        for j,(initial,idx) in enumerate(ranked):
-            if idx in seen or initial<20:continue
-            seen.add(idx)
+        ordered=list(dict.fromkeys(idx for score,idx in sorted(set(ranked),reverse=True) if score>=20))
+        if not previous:
+            for idx in {idx for _,idx in ranked}.difference(ordered):
+                search.reject('AI ranked the scene as a weak match',*spans[idx])
+        remaining=[idx for idx in ordered if idx not in examined]
+        pending_reviews=[f for f in previous.get('failed',[]) if f['stage'] in ('screenshot','clip review')]
+        prior_failures={f['index']-1 for f in pending_reviews}
+        base=max(4,opts['count']*3)
+        if mode=='retry':
+            budget=[idx for idx in remaining if idx in prior_failures][:base]
+            failed.extend(f for f in pending_reviews if f['index']-1 in remaining and f['index']-1 not in budget)
+        else:
+            remaining=[idx for idx in remaining if idx not in prior_failures]
+            failed.extend(pending_reviews)
+            budget=remaining[:base if mode=='more' else base*2]
+        failed_indices=set(prior_failures)
+        choices=[]
+        for j,idx in enumerate(budget):
+            if j and j%base==0:
+                search.merge(choices)
+                choices=[]
+                if len(search.clips)>=search.requested:break
             a,b=spans[idx]
-            progress(86+13*j/len(ranked),f'Reviewing candidate {j+1} / {len(ranked)}')
+            extra=mode=='more' or j>=base
+            if extra:search.extra+=1
+            label='Additional search' if extra else 'Reviewing candidate'
+            progress(86+13*j/max(1,len(budget)),f'{label} {j+1} / {len(budget)}')
+            search.emit()
             try:times,pics,img=storyboard(s,a,b,n+(1 if low else 2),cache,low)
             except response.ResponseError as exc:
                 response.log.warning('stage=deep screenshot item=%s error=%s',idx+1,exc)
                 failed.append(dict(index=idx+1,start=a,end=b,stage='screenshot'))
+                failed_indices.add(idx)
                 continue
             dialogue=lines_between(lines,a,b)[:8 if low else 12]
             schema=obj({'frame':integer,'dialogue_id':integer,'title':string,'reason':string,'category':dict(type='string',enum=opts['categories']),'score':integer})
@@ -342,9 +401,16 @@ def analyze_full(root,s,d,track,progress):
             missing=[item['id'] for item in adjacent if not item['visual']]
             suffix='/without-'+','.join(map(str,missing)) if missing else ''
             res=step(f'review/v2/{dims}/{digest}/{query}/{track}/{a:.3f}/{b:.3f}/{n}{suffix}',lambda:answer(model,rubric+' Review the numbered frames. Choose a frame (1-based), short title, category, relevance 0–100 and one sentence explaining visible or transcript evidence. If a transcript segment is the main evidence, set dialogue_id to its ID. Otherwise set it to 0. Only score an actual match highly. Never quote or invent dialogue. '+evidence,schema,[img],low,len(times),f'deep review {idx+1}',rubric+' Review numbered images and this evidence: '+evidence),idx+1,a,b,'clip review',schema)
-            if res is None:continue
+            if res is None:
+                failed_indices.add(idx)
+                continue
+            examined.add(idx)
+            failed_indices.discard(idx)
+            search.analyzed+=1
             k=res.get('frame');score=res.get('score');cat=res.get('category')
-            if type(k)!=int or not 1<=k<=len(times) or type(score)!=int or not 35<=score<=100 or cat not in prior:continue
+            if type(k)!=int or not 1<=k<=len(times) or type(score)!=int or not 35<=score<=100 or cat not in prior:
+                search.reject('AI found no relevant highlight',a,b)
+                continue
             t=times[k-1];thumb=pics[k-1]
             line_id=res.get('dialogue_id')
             if type(line_id)==int and 1<=line_id<=len(dialogue):
@@ -352,18 +418,25 @@ def analyze_full(root,s,d,track,progress):
                 t=min(b,max(a,(line[0]+line[1])/2))
                 thumb=picture(s,min(t,max(0,s['duration']-1/max(1,s['fps']))),cache,low)
             start,end=clip_bounds(a,b,t,opts['duration'],s['duration'],visual['cuts']+[v for x in lines_between(lines,t-190,t+190) for v in x[:2]])
+            extent=cinematics.bounds(start,end,t,scopes)
+            if extent is None:continue
+            start,end=extent
             quote=' '.join(x[2] for x in lines if start<=x[0] and x[1]<=end)
             title=str(res['title']).strip()[:100];reason=str(res['reason']).strip()[:380]
-            if not title or not reason:continue
+            if not title or not reason:
+                search.reject('AI supplied no supporting evidence',a,b)
+                continue
+            if unwanted:=screen.check(start,end,allow_ocr=False):
+                search.reject(unwanted,start,end)
+                continue
             key=hashlib.sha256(f'{cache.prefix}/{t}/{cat}'.encode()).hexdigest()[:32]
             activity.emit('Ollama / Qwen',f'{title} · {start:.2f}–{end:.2f}s · candidate score {score}','highlight')
             choices.append(dict(id=key,ai=True,start=start,end=end,title=title,reasons=[reason],category=cat,
                                 score=score,rank=score+max(-8,min(8,prior[cat])),dialogue=quote[:800],thumbnail=thumb))
-        clips=[]
-        for c in sorted(choices,key=lambda c:-c['rank']):
-            if any(c['start']<v['end'] and v['start']<c['end'] for v in clips):continue
-            clips.append(c)
-            if len(clips)>=opts['count']:break
-        result=dict(clips=clips,timeline=[],ai=True,cache_hits=cache.hits,scenes=len(visual['cuts'])-1,model=model)
-        return complete_results(s,opts,track,progress,result,failed)
+        search.merge(choices)
+        search.available=len(set(ordered).difference(failed_indices))
+        search.cursor=len(examined.intersection(ordered))
+        result=search.finish(dict(timeline=[],ai=True,events=events,cache_hits=cache.hits,
+                                  scenes=len(visual['cuts'])-1,model=model,deep_seen=sorted(examined)))
+        return complete_results(s,opts,track,progress,result,failed,screen=lambda a,b:screen.check(a,b,allow_ocr=False))
 

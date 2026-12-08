@@ -1,2 +1,15 @@
 .venv/
 __pycache__/
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.m4v
+*.sqlite3*
+*.partial
+*.gguf
+model.bin
+/cinematics/
+/cache/
+/exports/
+/release/

@@ -148,7 +148,7 @@ try {
     }
     if ($running.Count) { throw 'PlayThru Studio appears to be running. Close its launcher window, then retry.' }
     Write-Host 'Saved profiles, images, preferences, subtitles, models, recordings and exports stay in place.'
-    if ($CoreOnly) { Write-Host 'Dependency scope: core OpenCV and FFmpeg.' }
+    if ($CoreOnly) { Write-Host 'Dependency scope: core video, cinematic detection and FFmpeg.' }
     else { Write-Host 'Dependency scope: core, optional AI/Whisper packages, Ollama and Tesseract. No model downloads.' }
     if (!$Yes -and (Read-Host 'Continue with dependency checks and update? Enter Y') -notmatch '^(y|yes)$') {
         Write-Host 'Update cancelled.'

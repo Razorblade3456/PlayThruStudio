@@ -36,6 +36,8 @@ class Monitor:
         self.images=deque(maxlen=MAX_IMAGES)
         self.counter=0
         self.hits=0
+        self.search=None
+        self.regions=None
         self.started=time.monotonic()
         self.finished=None
         self.tool='Python'
@@ -53,6 +55,12 @@ class Monitor:
             self.counter+=1
             if item['kind']=='stage':self.tool=item['tool']
             if item['kind']=='cache':self.hits+=1
+            if item['kind']=='search_counts':
+                self.search=item['counts']
+                return
+            if item['kind']=='regions':
+                self.regions=dict(regions=item['regions'],duration=item['duration'])
+                return
             image=item.pop('image',None)
             if isinstance(image,str) and len(image)<=MAX_IMAGE_SIZE:
                 self.images.append((self.counter,item['time'],image))
@@ -81,7 +89,7 @@ class Monitor:
             remaining=elapsed*(100-self.progress)/self.progress if self.status=='running' and elapsed>=3 and 5<=self.progress<100 else None
             return dict(events=[e for e in self.events if e['sequence']>after],cursor=self.counter,
                         images=[dict(sequence=i,time=at,image=data) for i,at,data in self.images if i>after],
-                        cache_hits=self.hits,tool=self.tool,task=self.task,progress=self.progress,status=self.status,
+                        cache_hits=self.hits,search=self.search,regions=self.regions,tool=self.tool,task=self.task,progress=self.progress,status=self.status,
                         elapsed=round(elapsed,1),remaining=round(remaining,1) if remaining is not None else None)
 
 

@@ -66,6 +66,31 @@ candidate and screenshot counts, elapsed time and a rate-based estimate
 after it has measured candidate processing. Choosing No audio runs
 visual-only analysis. Suggestions include a frame, title, category, review
 score, explanation and available transcript. Scores measure model relevance.
+V1.0 CINEMATIC REVIEW
+Open Cinematic Extractor after importing a recording. Detect cutscenes
+suggests ranges from sustained letterboxing or, when that cue is absent,
+quiet audible scenes between visual cuts. If you have a matching game
+profile, select it to exclude confirmed gameplay HUD activity. Review
+the suggested start and end times and approve the regions you want.
+You can also add a range from the clip editor. Save review stores the
+approved regions for this version of the recording. Combine & export
+creates a chronological MP4 with the selected original audio track.
+
+Use Highlight source to scan the entire recording, only approved
+cinematics, or sections outside the approved regions. Screen for
+highlights separately from exporting the complete cutscenes. Use Save
+current frame while a preview is displayed to save a PNG from the video.
+Automatic subtitles stay disabled until enabled for your session. Save
+as default appearance applies your preferred caption styling to new
+subtitle clips. Playback overlays are separate from the original video.
+
+AI screening can skip obvious black screens, repeated transitions, prolonged
+silent still images and recognizable loading or menu text. For scans using a
+reference profile, labels such as Loading Screen, Main Menu or Pause Menu can
+identify unwanted footage. Low movement alone does not exclude a scene.
+If the AI returns fewer clips than requested, Find more highlights continues
+through unused candidates when available. The Live Activity Monitor shows
+search counts and reasons footage was skipped.
 Use the clip editor to check and adjust boundaries before exporting.
 
 PySceneDetect examines a bounded 2 fps video stream. Whisper Small uses

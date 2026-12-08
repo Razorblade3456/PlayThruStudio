@@ -362,3 +362,115 @@ WINDOWS PYTHON DEPENDENCY FIX
   Hybrid and Deep monitor activity, actual highlight generation, real
   OCR and Whisper subtitle generation, saved edits, preview playback,
   and both horizontal and vertical MP4 exports.
+
+HIGHLIGHT QUALITY AND REQUESTED COUNT
+- The previous Hybrid and Deep paths stopped at a fixed shortlist.
+  Relevance and overlap checks could leave the result below the requested
+  count while other candidates remained. Both paths now search additional
+  candidates within a bounded pass and report what remains. Find more
+  retains completed AI clips and reuses SQLite analysis. Failed evaluations
+  remain individually retryable.
+- Controlled 85-second FFmpeg fixture: black footage, a loading card,
+  main menu, pause menu, a prolonged silent still and a repeated dark
+  transition were each identified. Quiet spoken dialogue and moving
+  gameplay-style footage remained eligible. Tesseract confirmed each
+  text marker on two frames and the reference duration was verified using
+  the existing OpenCV scan.
+- Real Edge and Qwen 2B search on that fixture with five requested:
+  found one after reviewing 11 nonredundant candidates (10 in the
+  expanded search). Eight were screened before inference, one completed
+  evaluation did not match, and one evaluation stayed incomplete.
+  The first pass took 58.89s in the worker (7 requests, 14 screenshots
+  including retries). Find more took 8.42s (one request, two screenshots),
+  reused cached work and increased the accepted count to two. One unused
+  candidate remained at the end of this continuation check.
+- The all-black 12-second fixture requested two clips and returned zero.
+  Both candidates were rejected and the editor explained the shortfall.
+  The worker took 0.20s with zero AI requests or screenshots.
+- In the saved gameplay podium excerpt, Express with the existing
+  Victory reference found the manually marked 13.60s result in a
+  9.60–19.00s clip. The run took 9.17s end to end, one request and two
+  screenshots. Peak app tree RAM was 178 MiB and peak model VRAM was
+  1,718 MiB. Ollama logged GPU offload on the AMD Radeon RX 9060 XT.
+- Real interrupted and malformed Ollama response recovery, valid-cache
+  reuse, and corrupt-cache repair passed. The Edge Live Activity Monitor
+  passed with General and Reference scans, actual Hybrid and Deep
+  inference, Whisper, Tesseract and FFmpeg exports. A separate Edge AI
+  workflow passed cancellation, feedback, playback, timestamp edits,
+  and horizontal and vertical MP4 exports. Automated suite: 31 passed. Windows update staging included both new source modules.
+- The available cinematic paths are the Cinematic Moments category and
+  Deep Analysis. No separate Cinematic Extractor exists in this checkout.
+  These checks cover known footage and English menu text. They do not
+  establish accuracy on custom menus, other languages or other games.
+
+V1.0 RELEASE VERIFICATION — December 7, 2026
+
+- Recoverable pre-change source snapshot: .venv\pre-v1-source-20261207-201324.zip.
+  Verified archive CRCs before making changes. It preserves prior uncommitted
+  source changes and excludes downloaded model weights, recordings and environments.
+- Review found no Cinematic Extractor or footage scopes in the starting checkout.
+  The release adds reviewable suggestions, editable and persisted approval,
+  chronological combination, whole-recording / cinematic / gameplay scopes,
+  and preview frame capture. The server enforces the selected scope on clip jobs.
+- Found and fixed two overly permissive quiet-shot suggestions in the controlled
+  cinematic fixture and an audio-score variable collision in scoped General
+  ranking. Kept the original General ranking for the entire recording.
+- In Edge with a 1024 × 768 viewport, imported the 38-second MKV, detected and
+  approved two regions, adjusted the first boundary, played a preview, saved
+  a PNG, and encoded a chronological MP4. Verified decoded frames from both
+  regions, output duration, and the source audio tone before and after the cut.
+  Confirmed both General scope filters against approved timestamps.
+- Cinematic review cold/warm browser timings on that fixture were 1.89s / 0.94s.
+  On the separate 85-second fixture, the original General decode took 0.337s,
+  current cold decode with quality measurements took 0.374s, and a warm shared
+  result loaded in under 1ms. All original activity arrays were identical.
+  These wall times measure these fixtures, rather than an overall speedup
+  for arbitrary recordings or inference.
+- A real 25-second gameplay podium excerpt produced no automatic cinematic
+  suggestions (0.604s). Real unletterboxed cinematics across games have not
+  been independently labeled and benchmarked. Review the suggestions and use
+  manual start and end edits when framing or HUD cues are ambiguous.
+- Real OCR and Whisper, default-off controls, word insertion/deletion/correction,
+  timing, saved style, overlay playback and both burned exports passed in Edge.
+  Pixel OCR recovered the edited GO and TEAM words in both orientations with
+  the original 439Hz audio tone. Selected-clip Whisper took 6.67s (13 words).
+  OCR took 1.55s. The two exports took 1.64s and 1.74s in those fixture runs.
+- Real malformed/incomplete responses, retries, corruption repair and cache
+  reuse passed with Qwen on AMD. Quality regression found one highlight on
+  the initial pass and a second via Find more, which made one new request.
+  The all-black input returned zero clips and sent zero frames to Ollama.
+- Independent Edge General and Reference workflows, profile persistence,
+  timestamp trims, preview playback and both export orientations passed.
+  Live Activity Monitor exercised OpenCV, FFmpeg, Whisper, Tesseract and real
+  Hybrid and Deep inference. New visual rows show reviewed regions and sampled
+  frames within the existing bounded buffers.
+- Real startup dependency checks and pip check passed. SETUP_WINDOWS.bat
+  built a fresh Python 3.12 environment from cached packages with existing
+  FFmpeg, and START_PLAYTHRU.bat selected that environment. The Windows updater
+  preserved reference images, settings and local data, rejected a damaged
+  package, backed up replaced files and rolled back when a target was locked.
+  Setup was tested on this PC in isolated directories.
+- Graceful shutdown closed the real local HTTP server, removed its own
+  generated preview and preserved completed exports. Media paths and cache keys
+  are scoped to the recording version; changed source files require re-import.
+- Complete detected-cinematic-to-short workflow passed in Edge using a controlled
+  dialogue video with a timed change in framing. Approved the detected 8–16s
+  region, generated a real in-range AI highlight, previewed it, edited Whisper
+  words and exported both orientations. The TV Show workflow also generated a
+  real dialogue highlight from a custom instruction. Show content was controlled.
+- One-hour silent MKV negative control: the application initially completed
+  in 7.66s at 149 MiB peak app-tree RAM, but the harness expected a Deep-only
+  scene counter. After fixing the harness, the repeat completed in 0.41s at
+  87 MiB with one cache hit, 40 shortlisted windows, zero model requests and
+  no clips. This is a screening and cache benchmark for synthetic long footage,
+  not a one-hour real-world GPU inference benchmark.
+- The real 25-second gameplay excerpt with its saved Victory reference
+  returned a 9.60–19.00s highlight covering the manual 13.60s anchor. Express
+  took 9.88s, one request and two screenshots. Peak app tree RAM was 180 MiB
+  and model VRAM was 1,718 MiB. The model was unloaded afterwards. Ollama
+  confirmed AMD GPU offload. No model weights were downloaded.
+- Final checks: 31 automated tests passed, plus independent live Windows
+  installation, update, browser, model, subtitle and export workflows above.
+  Automatic extraction is heuristic. It can miss unletterboxed, HUD-free
+  cutscenes and may need manual corrections. Separate laptop hardware and a
+  broader labeled gaming/movie corpus were unavailable for this release test.

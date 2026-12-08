@@ -1,11 +1,12 @@
 """PlayThru Studio — local-only gameplay clip editor (Python 3.10+)."""
 from __future__ import annotations
 import activity
+import cinematics
 import subtitles
 import ai_local
 import ai_worker
 import references
-import argparse, array, collections, contextlib, json, math, mimetypes, os, re, secrets, shutil, subprocess, sys, tempfile, threading, time, uuid, webbrowser
+import argparse, array, collections, contextlib, json, math, mimetypes, os, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, uuid, webbrowser
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -25,6 +26,9 @@ MEDIA = {}
 BUSY = threading.Lock()
 TOOLS = {}
 CREATE_FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+CHILDREN = set()
+STOPPING = threading.Event()
+ACTIVE_JOB = None
 
 
 def tool(name):
@@ -67,13 +71,18 @@ def import_source(path):
     if not p.is_file() or p.suffix.lower() not in ('.mp4','.mkv','.mov','.webm','.m4v'):
         raise ValueError('Choose an existing MP4, MKV, MOV, M4V or WebM recording.')
     info = probe(p); sid = uuid.uuid4().hex
-    with LOCK: SOURCES[sid] = {'path':p, **info}
+    stat=p.stat()
+    with LOCK: SOURCES[sid] = {'path':p, 'revision':(stat.st_size,stat.st_mtime_ns), **info}
     return {'id':sid, **info}
 
 
 def source_for(sid):
     with LOCK: s = SOURCES.get(sid)
     if not s: raise ValueError('Import a recording first.')
+    try:stat=s['path'].stat()
+    except OSError as exc:raise ValueError('The recording is no longer available. Import it again.') from exc
+    if s.get('revision') is not None and (stat.st_size,stat.st_mtime_ns)!=s['revision']:
+        raise ValueError('The recording changed on disk. Import it again to update its timeline and analysis.')
     return s
 
 
@@ -95,19 +104,38 @@ def exact_read(stream, n):
     return bytes(parts)
 
 
+@contextlib.contextmanager
+def child(args,**kwargs):
+    with LOCK:
+        if STOPPING.is_set():raise ValueError('Closing PlayThru Studio.')
+        process=subprocess.Popen(args,creationflags=CREATE_FLAGS,**kwargs)
+        CHILDREN.add(process)
+    try:yield process
+    finally:
+        if process.poll() is None:process.kill()
+        process.wait()
+        with LOCK:CHILDREN.discard(process)
+
+
+def stop_jobs():
+    STOPPING.set()
+    with LOCK:
+        for flag in CANCEL_AI.values():flag.set()
+        for process in CHILDREN:
+            if process.poll() is None:process.terminate()
+        current=ACTIVE_JOB
+    if current:current.join(timeout=12)
+
+
 def ff_stream(args, process):
     activity.stage('FFmpeg','Decoding audio samples' if '-vn' in args else 'Decoding video frames')
     with tempfile.TemporaryFile() as err:
-        p = subprocess.Popen([tool('ffmpeg'),'-hide_banner','-nostdin','-v','error',*args], stdout=subprocess.PIPE, stderr=err, creationflags=CREATE_FLAGS)
-        try:
+        with child([tool('ffmpeg'),'-hide_banner','-nostdin','-v','error',*args],stdout=subprocess.PIPE,stderr=err) as p, p.stdout:
             process(p.stdout)
             p.stdout.close()
             rc=p.wait()
             if rc:
                 err.seek(0); raise ValueError('FFmpeg analysis failed: '+err.read().decode('utf-8','replace')[-900:])
-        finally:
-            if p.poll() is None: p.kill(); p.wait()
-            if p.stdout and not p.stdout.closed: p.stdout.close()
 
 
 def percentile(vals, q):
@@ -120,14 +148,20 @@ def normalize(vals, floor):
     return [max(0,min(1,(x-lo)/span)) for x in vals]
 
 
-def analyze(s, seconds=45, count=6, audio=None, progress=lambda *a:None, signals_only=False, signal_details=False):
+def analyze(s, seconds=45, count=6, audio=None, progress=lambda *a:None, signals_only=False, signal_details=False, include_quality=False, power_data=None):
     dur=s['duration']; n=max(1,math.ceil(dur)); fps=3; w,h=96,54
-    motion=[0.0]*n; scene=[0.0]*n; power=[0.0]*n
+    motion=[0.0]*n; scene=[0.0]*n
+    meter=None
+    if include_quality:
+        import ai_quality
+        import numpy as np
+        meter=ai_quality.Meter(fps)
     def video_pipe(pipe):
         last=None; hist_last=None; i=0
         while True:
             frame=exact_read(pipe,w*h)
             if len(frame)!=w*h: break
+            if meter is not None:meter.feed(np.frombuffer(frame,np.uint8).reshape(h,w))
             sec=min(n-1,i//fps)
             hist=[0]*16
             for pixel in frame: hist[pixel>>4]+=1
@@ -140,6 +174,36 @@ def analyze(s, seconds=45, count=6, audio=None, progress=lambda *a:None, signals
             if i%30==0: progress(min(65,5+60*i/(fps*dur)),'Scanning movement and visual transitions')
     progress(2,'Scanning movement and visual transitions')
     ff_stream(['-i',str(s['path']),'-map',f"0:{s['video_index']}",'-an','-vf',f'fps={fps},scale={w}:{h}:flags=fast_bilinear,format=gray','-threads','1','-f','rawvideo','pipe:1'],video_pipe)
+    power=audio_power(s,audio,progress) if power_data is None else power_data
+    m=normalize(motion,.035); c=normalize(scene,.12); a=normalize(power,.035)
+    weight=(.48,.22,.30) if audio is not None else (.68,.32,0)
+    scores=[weight[0]*x+weight[1]*y+weight[2]*z for x,y,z in zip(m,c,a)]
+    if signal_details:
+        result=dict(general=scores,motion=m,scene=c,audio=a,power=power)
+        if meter is not None:result['quality']=meter.finish()
+        return result
+    if signals_only: return scores
+    return rank_signals(dict(general=scores,motion=m,scene=c,audio=a),dur,seconds,count,audio,progress)
+
+
+def cached_signals(s,track,cache,progress):
+    def analyze_recording():
+        power=cache.peek(f'power/v1/{track}')
+        return analyze(s,audio=track,progress=progress,signal_details=True,include_quality=True,power_data=power)
+    return cache.get(f'hybrid/general/v1/{track}',analyze_recording)
+
+
+def recording_signals(s,track,progress):
+    # The original General ranking can still run without optional vision packages.
+    if ai_local.missing_packages(ai_local.VISION_PACKAGES):
+        return analyze(s,audio=track,progress=progress,signal_details=True)
+    from ai_analysis import Cache
+    with contextlib.closing(Cache(Path(ai_local.preferences(DATA)['storage']),s)) as cache:
+        return cached_signals(s,track,cache,progress)
+
+
+def audio_power(s,audio,progress):
+    dur=s['duration'];n=max(1,math.ceil(dur));power=[0.0]*n
     if audio is not None:
         def audio_pipe(pipe):
             i=0
@@ -153,26 +217,29 @@ def analyze(s, seconds=45, count=6, audio=None, progress=lambda *a:None, signals
                 if i%10==0: progress(min(93,65+28*i/dur),'Scanning audio intensity')
         progress(65,'Scanning audio intensity')
         ff_stream(['-i',str(s['path']),'-map',f'0:{audio}','-vn','-ac','1','-ar','8000','-f','s16le','pipe:1'],audio_pipe)
-    m=normalize(motion,.035); c=normalize(scene,.12); a=normalize(power,.035)
-    weight=(.48,.22,.30) if audio is not None else (.68,.32,0)
-    scores=[weight[0]*x+weight[1]*y+weight[2]*z for x,y,z in zip(m,c,a)]
-    if signal_details: return dict(general=scores,motion=m,scene=c,audio=a,power=power)
-    if signals_only: return scores
-    return rank_signals(dict(general=scores,motion=m,scene=c,audio=a),dur,seconds,count,audio,progress)
+    return power
 
 
-def rank_signals(signals,dur,seconds,count,audio=None,progress=lambda *a:None):
+def rank_signals(signals,dur,seconds,count,audio=None,progress=lambda *a:None,scopes=None):
     scores,m,c,a=(signals[key] for key in ('general','motion','scene','audio'))
     n=len(scores)
     activity.stage('Python','Ranking highlight candidates from the measured activity')
     seconds=min(float(seconds),dur); stride=max(1,round(seconds/6)); max_start=max(0,dur-seconds)
     starts=sorted(set([float(x) for x in range(0, max(1,math.floor(max_start)+1),stride)]+[max_start]))
-    def metrics(st):
-        i=int(st); j=min(n,max(i+1,math.ceil(st+seconds))); seg=scores[i:j]
+    def metrics(st,extent=seconds):
+        i=int(st); j=min(n,max(i+1,math.ceil(st+extent))); seg=scores[i:j]
         avg=lambda x: sum(x[i:j])/(j-i)
         strength=.72*avg(scores)+.28*percentile(seg,.9)
         sig={'Motion':avg(m),'Scene change':avg(c),'Audio':avg(a)}
         return strength,sig
+    if scopes is not None:
+        choices=[]
+        for left,right in scopes:
+            span=min(seconds,right-left)
+            local=[left,right-span]+[st for st in starts if left<=st and st+span<=right]
+            for st in sorted(set(local)):
+                choices.append((metrics(st,span),st,st+span))
+        return rank_scoped(choices,count,scores)
     ranked=sorted([(metrics(st),st) for st in starts],key=lambda x:(-x[0][0],x[1])); selected=[]
     for (score,sig),st in ranked:
         if any(max(0,min(st+seconds,x['end'])-max(st,x['start']))>seconds*.25 for x in selected): continue
@@ -186,12 +253,44 @@ def rank_signals(signals,dur,seconds,count,audio=None,progress=lambda *a:None):
     return {'clips':selected,'timeline':timeline,'audio_used':audio is not None,'low_signal':max(scores,default=0)<.18}
 
 
+def rank_scoped(choices,count,scores):
+    clips=[]
+    for (score,signals),a,b in sorted(choices,key=lambda c:(-c[0][0],c[1])):
+        if any(a<c['end'] and c['start']<b for c in clips):continue
+        reasons=[label for label,value in sorted(signals.items(),key=lambda x:-x[1]) if value>.12]
+        clips.append(dict(start=a,end=b,score=round(score*100),reasons=reasons or ['Low activity']))
+        activity.emit('Python',f'Highlight {a:.2f}–{b:.2f}s · score {round(score*100)}','highlight')
+        if len(clips)==count:break
+    step=max(1,math.ceil(len(scores)/180))
+    return dict(clips=clips,timeline=[dict(t=i,score=round(max(scores[i:i+step])*100)) for i in range(0,len(scores),step)],
+                low_signal=not clips or clips[0]['score']<10)
+
+
+def encode(args,path,on_time=lambda t:None,cwd=None):
+    command=[tool('ffmpeg'),'-hide_banner','-nostdin','-v','error','-y',*args,'-progress','pipe:1','-nostats',str(path.resolve())]
+    with tempfile.TemporaryFile() as err, child(command,cwd=cwd,stdout=subprocess.PIPE,stderr=err,
+                                              text=True,encoding='utf-8',errors='replace') as p, p.stdout:
+        for line in p.stdout:
+            if line.startswith('out_time_us='):
+                try:on_time(float(line.split('=',1)[1])/1e6)
+                except ValueError:pass
+        if p.wait():
+            err.seek(0)
+            raise ValueError('Video export failed: '+err.read().decode('utf-8','replace')[-1200:])
+
+
+def enforce_footage(s,data,start,end):
+    spans=cinematics.scope(DATA,s,data.get('footage'))
+    if spans is not None and not any(a-.0005<=start<end<=b+.0005 for a,b in spans):
+        raise ValueError('Keep the clip within one approved source range, or choose Entire Recording for a manual trim.')
+
+
 def render_options(s, data):
     try: start=float(data['start']); end=float(data['end'])
     except (KeyError,ValueError,TypeError): raise ValueError('Enter valid start and end times.')
     if not all(map(math.isfinite,(start,end))) or start<0 or end> s['duration']+.005 or end<=start or end-start<.25: raise ValueError('Clip must be at least 0.25 seconds and within the recording.')
     end=min(end,s['duration'])
-    if end-start>180: raise ValueError('Version 1 supports clips up to 3 minutes.')
+    if end-start>180 and data.get('cinematic_preview') is not True: raise ValueError('Clips can be up to 3 minutes. Use the Cinematics panel for longer regions.')
     layout=data.get('layout','horizontal'); framing=data.get('framing','fit')
     if layout not in ('horizontal','vertical') or framing not in ('fit','crop'): raise ValueError('Invalid framing.')
     return start,end,layout,framing,audio_for(s,data.get('audio'))
@@ -207,7 +306,7 @@ def render(s,data,preview=False,progress=lambda *a:None):
     mid=uuid.uuid4().hex; name=re.sub(r'[^\w.-]+','_',Path(s['name']).stem,flags=re.ASCII).strip('._')[:60] or 'gameplay'
     final=folder/(f'preview_{mid}.mp4' if preview else f'{name}_{int(start):06d}_{layout}_{mid[:8]}.mp4')
     tmp=final.with_suffix('.partial.mp4')
-    args=[tool('ffmpeg'),'-hide_banner','-nostdin','-v','error','-y','-ss',f'{start:.6f}','-i',str(s['path']),'-t',f'{duration:.6f}','-map',f"0:{s['video_index']}"]
+    args=['-ss',f'{start:.6f}','-i',str(s['path']),'-t',f'{duration:.6f}','-map',f"0:{s['video_index']}"]
     subtitle_doc=subtitles.project(DATA,s,start,end) if data.get('subtitle_enabled') is True else None
     burn=bool(subtitle_doc and subtitle_doc['words'])
     if burn: vf+=',ass=captions.ass'
@@ -215,23 +314,13 @@ def render(s,data,preview=False,progress=lambda *a:None):
     else: args+=['-map',f'0:{audio}','-c:a','aac','-b:a','192k' if preview else '256k','-ac','2']
     args+=['-vf',vf,'-filter_threads','2','-c:v','libx264','-threads','4','-preset','ultrafast' if preview else 'fast','-crf','26' if preview else '18','-pix_fmt','yuv420p']
     if preview: args+=['-r','30']
-    args+=['-movflags','+faststart','-progress','pipe:1','-nostats',str(tmp.resolve())]
+    args+=['-movflags','+faststart']
     activity.stage('FFmpeg',f'Encoding {layout} {"preview" if preview else "export"} · {w} × {h}')
     progress(1,'Encoding preview' if preview else 'Encoding high-quality MP4')
     try:
-        with (tempfile.TemporaryDirectory(dir=folder) if burn else contextlib.nullcontext()) as work, tempfile.TemporaryFile() as err:
+        with (tempfile.TemporaryDirectory(dir=folder) if burn else contextlib.nullcontext()) as work:
             if burn: (Path(work)/'captions.ass').write_text(subtitles.ass(subtitle_doc,w,h),encoding='utf-8-sig')
-            p=subprocess.Popen(args,cwd=work,stdout=subprocess.PIPE,stderr=err,text=True,encoding='utf-8',errors='replace',creationflags=CREATE_FLAGS)
-            try:
-                for line in p.stdout:
-                    if line.startswith('out_time_us='):
-                        try: progress(min(99,max(1,float(line.split('=',1)[1])/1e6/duration*100)), 'Encoding preview' if preview else 'Encoding high-quality MP4')
-                        except ValueError: pass
-                if p.wait():
-                    err.seek(0); raise ValueError('Video export failed: '+err.read().decode('utf-8','replace')[-1200:])
-            finally:
-                if p.poll() is None: p.kill(); p.wait()
-                p.stdout.close()
+            encode(args,tmp,lambda t:progress(min(99,max(1,t/duration*100)), 'Encoding preview' if preview else 'Encoding high-quality MP4'),cwd=work)
         if not tmp.is_file() or tmp.stat().st_size==0: raise ValueError('FFmpeg produced no output.')
         actual=probe(tmp)
         if (actual['width'],actual['height'])!=(w,h) or abs(actual['duration']-duration)>max(.25,2/max(s['fps'],1)) or (audio is not None and not actual['audio']): raise ValueError('Output verification failed.')
@@ -243,7 +332,13 @@ def render(s,data,preview=False,progress=lambda *a:None):
 
 
 def start_job(kind, data, previous=None):
+    global ACTIVE_JOB
+    if STOPPING.is_set():raise ValueError('PlayThru Studio is closing.')
     s=source_for(data.get('source'))
+    scopes=None
+    if kind in ('ai','analyze'):
+        scopes=data.get('_scopes') if '_scopes' in data else cinematics.scope(DATA,s,data.get('footage'))
+        data={**data,'_scopes':scopes}
     if kind=='ai':
         opts=ai_local.options(data)
         packages=ai_local.AI_PACKAGES
@@ -264,8 +359,14 @@ def start_job(kind, data, previous=None):
             with references.database(DATA) as db:
                 opts,templates=references.prepare(db,profile,w,h)
             prepared=(opts,templates,w,h)
+    elif kind in ('cinematics','combine'):
+        audio=audio_for(s,data.get('audio'))
+        if kind=='cinematics':ai_local.require_packages({'scenedetect':'scenedetect',**ai_local.VISION_PACKAGES})
+        else:scopes=cinematics.scope(DATA,s,'cutscenes')
     else:
-        render_options(s,data)
+        if kind!='preview' and data.get('cinematic_preview'):raise ValueError('Use Combine & export for complete cinematics.')
+        start,end,*_=render_options(s,data)
+        if not data.get('cinematic_preview'):enforce_footage(s,data,start,end)
         if kind=='subtitles':
             if data.get('method')=='ocr':ai_local.require_packages(ai_local.VISION_PACKAGES)
             elif data.get('method')=='whisper':ai_local.require_packages(ai_local.WHISPER_PACKAGES)
@@ -295,11 +396,15 @@ def start_job(kind, data, previous=None):
                 if previous and result.get('analysis_error') and not result.get('model'):
                     verified=[clip for clip in previous.get('clips',[]) if clip.get('ai')]
                     if verified:
-                        result.update(fallback_clips=result['clips'],clips=verified,failed=previous.get('failed',[]))
+                        result.update(fallback_clips=result['clips'],clips=verified)
+                    for key in ('failed','search','shortfall','deep_seen'):
+                        if key in previous:result[key]=previous[key]
+            elif kind=='cinematics':result=cinematics.detect(sys.modules[__name__],DATA,s,data,audio,update)
+            elif kind=='combine':result=cinematics.combine(sys.modules[__name__],s,scopes,audio,update)
             elif kind=='subtitles': result=subtitles.generate(sys.modules[__name__],s,data,update)
             elif kind!='analyze': result=render(s,data,kind=='preview',update)
-            elif prepared: result=references.scan(sys.modules[__name__],s,prepared,count,audio,update)
-            else: result=analyze(s,seconds,count,audio,update)
+            elif prepared: result=references.scan(sys.modules[__name__],s,prepared,count,audio,update,scopes=scopes)
+            else:result=rank_signals(recording_signals(s,audio,update),s['duration'],seconds,count,audio,update,scopes)
             if result.get('analysis_error'):activity.emit('Python',result['analysis_error'],'warning')
             monitor.finish('done','Complete')
             with LOCK: JOBS[jid].update(state='done',progress=100,message='Complete',result=result)
@@ -312,7 +417,9 @@ def start_job(kind, data, previous=None):
         finally:
             with LOCK: CANCEL_AI.pop(jid,None)
             BUSY.release()
-    threading.Thread(target=worker,daemon=True).start()
+    with LOCK:
+        ACTIVE_JOB=threading.Thread(target=worker,daemon=True)
+        ACTIVE_JOB.start()
     return {'job':jid}
 
 
@@ -356,7 +463,7 @@ class Handler(BaseHTTPRequestHandler):
         path=urlparse(self.path).path
         if path=='/':
             b=(ROOT/'web'/'index.html').read_text(encoding='utf-8').replace('__SESSION_TOKEN__',TOKEN).encode(); self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"); self.end_headers(); self.wfile.write(b); return
-        if path in ('/style.css','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js'): return self.send_file(ROOT/'web'/path[1:])
+        if path in ('/style.css','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js','/cinematics.js'): return self.send_file(ROOT/'web'/path[1:])
         if path.startswith('/media/') or path.startswith('/download/'):
             mid=path.split('/')[-1]
             with LOCK: p=MEDIA.get(mid)
@@ -399,22 +506,32 @@ class Handler(BaseHTTPRequestHandler):
             data=json.loads(self.rfile.read(n) or b'{}'); path=urlparse(self.path).path
             if path=='/api/library':
                 with references.database(DATA) as db: result=references.change(db,data)
+            elif path=='/api/subtitles/style':result=subtitles.preferred_style(DATA,data['style'])
             elif path in ('/api/subtitles/load','/api/subtitles/save','/api/subtitles/frame'):
                 s=source_for(data.get('source'))
                 a,b,*_=render_options(s,data)
+                enforce_footage(s,data,a,b)
                 if path.endswith('/frame'):
                     if not BUSY.acquire(blocking=False):raise ValueError('Wait for the current job to finish.')
                     try: result=subtitles.snapshot(sys.modules[__name__],s,a,b,data.get('frame_time'))
                     finally: BUSY.release()
                 else:result=subtitles.project(DATA,s,a,b,data if path.endswith('/save') else None)
+            elif path in ('/api/cinematics-load','/api/cinematics-save'):
+                s=source_for(data.get('source'))
+                if path.endswith('-save') and not isinstance(data.get('regions'),list):raise ValueError('Provide cinematic regions to save.')
+                result=cinematics.reviewed(DATA,s,data['regions'] if path.endswith('-save') else None)
             elif path=='/api/ai-config': result=ai_local.configure(DATA,data)
-            elif path=='/api/ai-retry':
+            elif path in ('/api/ai-retry','/api/ai-more'):
                 with LOCK:
                     jid=data.get('job')
                     previous=JOBS.get(jid,{}).get('result',{})
                     request=AI_REQUESTS.get(jid)
-                if not request or not (previous.get('failed') or previous.get('analysis_error')):
-                    raise ValueError('This retry is no longer available. Start a new scan to reuse its saved analysis.')
+                more=path.endswith('-more')
+                available=(previous.get('search',{}).get('can_continue') if more else
+                           previous.get('failed') or previous.get('analysis_error'))
+                if not request or not available:
+                    raise ValueError('This search is no longer available. A new scan can reuse its cached analysis.')
+                request={**request,'_search_previous':previous,'_search_mode':'more' if more else 'retry' if previous.get('search') else ''}
                 result=start_job('ai',request,previous)
             elif path=='/api/ai-cancel':
                 with LOCK:
@@ -431,7 +548,14 @@ class Handler(BaseHTTPRequestHandler):
             elif path=='/api/import': result=import_source(data.get('path',''))
             elif path=='/api/pick':
                 p=pick_file(); result=import_source(p) if p else {'cancelled':True}
-            elif path in ('/api/analyze','/api/preview','/api/export','/api/ai','/api/subtitles'): result=start_job(path.rsplit('/',1)[-1],data)
+            elif path in ('/api/analyze','/api/preview','/api/export','/api/ai','/api/subtitles','/api/cinematics','/api/combine'):
+                if path in ('/api/ai','/api/analyze'):data={key:value for key,value in data.items() if not key.startswith('_')}
+                result=start_job(path.rsplit('/',1)[-1],data)
+            elif path=='/api/shutdown':
+                STOPPING.set()
+                self.send_json({'closing':True})
+                threading.Thread(target=self.server.shutdown,daemon=True).start()
+                return
             elif path=='/api/open-folder':
                 EXPORTS.mkdir(parents=True,exist_ok=True)
                 if os.name=='nt': os.startfile(str(EXPORTS))
@@ -478,8 +602,19 @@ def main():
     url=f'http://127.0.0.1:{server.server_port}/'; print(f'PlayThru Studio: {url}\nPython in use: {status["python"]}\nKeep this window open. Ctrl+C to stop.',flush=True)
     if status['missing']:print(status['dependency_message'],file=sys.stderr,flush=True)
     if not args.no_browser: threading.Timer(.3,lambda:webbrowser.open(url)).start()
+    if hasattr(signal,'SIGBREAK'):
+        def break_handler(*_):raise KeyboardInterrupt
+        signal.signal(signal.SIGBREAK,break_handler)
     try: server.serve_forever()
     except KeyboardInterrupt: pass
-    finally: server.server_close()
+    finally:
+        stop_jobs()
+        server.server_close()
+        for path in set(MEDIA.values()):
+            if path.parent==CACHE and path.name.startswith('preview_'):
+                try:path.unlink(missing_ok=True)
+                except OSError:pass
 
-if __name__=='__main__': main()
+if __name__=='__main__':
+    sys.modules['studio']=sys.modules[__name__]
+    main()

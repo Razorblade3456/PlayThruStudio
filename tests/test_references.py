@@ -127,6 +127,7 @@ class ReferenceTest(unittest.TestCase):
             def scan(game):return reference_events(self.root,s,game,cache,lambda *args:None)
             first=scan('valorant')
             self.assertEqual([(x['t'],x['label']) for x in first],[(0,'Kill'),(2,'Kill'),(7.6,'Kill')])
+            self.assertEqual([x['end'] for x in first],[1.2,2.8,8.0])
             self.assertEqual(scan('valorant'),first)
             self.assertEqual(cache.hits,1)
             self.assertTrue(all(x['label']=='Ace' for x in scan(other)))

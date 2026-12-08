@@ -1,8 +1,8 @@
 'use strict';
 
-const defaultSubtitleStyle={size:6,color:'#ffffff',position:50,animation:'pop'};
+const defaultSubtitleStyle={size:6,color:'#ffffff',position:50,animation:'pop',font:'Arial',outline:7.5,outline_color:'#000000'};
 const subtitleDocuments=new Map();
-const subtitleStyleFields={size:'subtitleSize',color:'subtitleColor',position:'subtitlePosition',animation:'subtitleAnimation'};
+const subtitleStyleFields={size:'subtitleSize',color:'subtitleColor',position:'subtitlePosition',animation:'subtitleAnimation',font:'subtitleFont',outline:'subtitleOutline',outline_color:'subtitleOutlineColor'};
 let subtitleKey=null,previewSubtitleKey=null,subtitleDoc=null,subtitleRegion=null,subtitleRegionSource=null,subtitleSelection=-1;
 let subtitleLoading=false,subtitleSaving=false,subtitleLoadVersion=0;
 
@@ -17,7 +17,7 @@ function subtitleControls(){
   $('subtitleEnabled').disabled=busy;
   $('subtitleFields').hidden=!$('subtitleEnabled').checked;
   $('subtitleWords').inert=!editing;
-  for(const id of ['subtitleMethod','subtitleRegion','subtitleGenerate','subtitleAdd','subtitleSave',...Object.values(subtitleStyleFields)])$(id).disabled=!editing;
+  for(const id of ['subtitleMethod','subtitleRegion','subtitleGenerate','subtitleAdd','subtitleSave','subtitleStyleSave',...Object.values(subtitleStyleFields)])$(id).disabled=!editing;
   $('subtitleRegion').hidden=$('subtitleMethod').value!=='ocr';
 }
 async function updateSubtitleSelection(){
@@ -101,6 +101,10 @@ async function saveSubtitles(s){
     if(key===subtitleKey){subtitleDoc=doc;showSubtitleDocument();subtitleMessage('Subtitle corrections saved.');}
   }finally{subtitleSaving=false;controls();}
 }
+$('subtitleStyleSave').onclick=async()=>{
+  try{await api('subtitles/style',{style:subtitleDoc.style});subtitleMessage('Appearance saved for new subtitle clips.');}
+  catch(e){subtitleMessage(e.message);}
+};
 $('subtitleSave').onclick=async()=>{
   try{await saveSubtitles(settings());}catch(e){subtitleMessage(e.message);}
 };
@@ -192,9 +196,11 @@ function paintSubtitle(){
     const style=subtitleDoc.style;
     subtitleOverlay.style.top=((box.clientHeight-h)/2+h*style.position/100)+'px';
     subtitleOverlay.style.color=style.color;
+    subtitleOverlay.style.fontFamily=style.font;
+    subtitleOverlay.style.webkitTextStrokeColor=style.outline_color;
     const size=Number(style.size)||6;
     subtitleOverlay.style.fontSize=(h*size/100)+'px';
-    subtitleOverlay.style.webkitTextStrokeWidth=Math.max(1,h*size/100*.1)+'px';
+    subtitleOverlay.style.webkitTextStrokeWidth=h*size/100*style.outline*2/100+'px';
     const playPop=style.animation==='pop'&&!subtitleVideo.paused;
     if(visualWord!==word||subtitleOverlay.textContent!==word.text){
       visualWord=word;subtitleOverlay.textContent=word.text;

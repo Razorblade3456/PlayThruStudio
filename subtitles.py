@@ -17,7 +17,8 @@ import tempfile
 import threading
 
 
-DEFAULT_STYLE=dict(size=6,color='#ffffff',position=50,animation='pop')
+DEFAULT_STYLE=dict(size=6,color='#ffffff',position=50,animation='pop',font='Arial',outline=7.5,outline_color='#000000')
+FONTS=('Arial','Segoe UI','Tahoma','Verdana')
 
 
 def key(source,start,end):
@@ -31,9 +32,11 @@ def validate(d,duration):
     if not isinstance(style,dict):raise ValueError('Invalid subtitle appearance.')
     style={**DEFAULT_STYLE,**style}
     size=float(style['size']);position=float(style['position']);color=str(style['color'])
-    animation=style['animation']
-    if not (2<=size<=12 and 15<=position<=85 and re.fullmatch(r'#[0-9a-fA-F]{6}',color) and animation in ('pop','none')):
-        raise ValueError('Choose a valid subtitle size, color, position and animation.')
+    animation=style['animation'];font=style['font']
+    outline=float(style['outline']);outline_color=str(style['outline_color'])
+    if not (2<=size<=12 and 15<=position<=85 and re.fullmatch(r'#[0-9a-fA-F]{6}',color) and animation in ('pop','none')
+            and font in FONTS and 0<=outline<=20 and re.fullmatch(r'#[0-9a-fA-F]{6}',outline_color)):
+        raise ValueError('Choose a valid subtitle font, size, colors, outline, position and animation.')
     words=d.get('words',[])
     if not isinstance(words,list) or len(words)>3000:raise ValueError('Too many subtitle words.')
     cleaned=[]
@@ -50,7 +53,8 @@ def validate(d,duration):
     cleaned.sort(key=lambda x:x['start'])
     if any(a['end']>b['start'] for a,b in zip(cleaned,cleaned[1:])):
         raise ValueError('Word times cannot overlap.')
-    return dict(words=cleaned,style=dict(size=size,position=position,color=color,animation=animation))
+    return dict(words=cleaned,style=dict(size=size,position=position,color=color,animation=animation,font=font,
+                                        outline=outline,outline_color=outline_color))
 
 
 def project(root,source,start,end,data=None):
@@ -63,7 +67,22 @@ def project(root,source,start,end,data=None):
             db.execute('INSERT OR REPLACE INTO clips VALUES (?,?)',(id,json.dumps(doc,ensure_ascii=False)))
             return doc
         row=db.execute('SELECT document FROM clips WHERE id=?',(id,)).fetchone()
-    return json.loads(row[0]) if row else dict(words=[],style=DEFAULT_STYLE.copy())
+    if row:
+        document=json.loads(row[0]);document['style']={**DEFAULT_STYLE,**document['style']}
+        return document
+    return dict(words=[],style=preferred_style(root))
+
+
+def preferred_style(root,style=None):
+    root.mkdir(parents=True,exist_ok=True)
+    with closing(sqlite3.connect(root/'subtitles.sqlite3',timeout=10)) as db,db:
+        db.execute('CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,style TEXT NOT NULL)')
+        if style is not None:
+            checked=validate(dict(style=style),0)['style']
+            db.execute('INSERT OR REPLACE INTO preferences VALUES (1,?)',(json.dumps(checked),))
+            return checked
+        row=db.execute('SELECT style FROM preferences WHERE id=1').fetchone()
+        return {**DEFAULT_STYLE,**json.loads(row[0])} if row else DEFAULT_STYLE.copy()
 
 
 def normalized_words(words,duration):
@@ -149,6 +168,9 @@ def screen(studio,s,start,end,rect,progress):
                 if current:cues.append((current,onset,change))
                 current=text;onset=change;pending=None
                 activity.emit('Tesseract OCR',f'{change:.2f}s · {text or "Subtitle disappeared"}','transcript' if text else 'detail')
+                if text:
+                    ok,image=cv2.imencode('.jpg',frame)
+                    if ok:activity.emit('Tesseract OCR',f'Subtitle frame at {t:.2f}s','frame',image=base64.b64encode(image).decode())
             else:pending=(raw_text,t)
             if count%4==0:progress(min(98,4+94*t/duration),'Reading the selected screen region')
         if current:cues.append((current,onset,duration))
@@ -166,11 +188,11 @@ def whisper(studio,s,start,end,audio,folder,progress):
         raise ValueError('Install Whisper Small in AI Setup before using Audio Detection.')
     request=dict(path=str(s['path']),start=start,end=end,audio=audio,model=str(model_path),ffmpeg=studio.tool('ffmpeg'))
     progress(12,'Transcribing the selected clip with Whisper')
-    with tempfile.TemporaryFile() as err, subprocess.Popen(
+    with tempfile.TemporaryFile() as err, studio.child(
         [sys.executable,'-u',str(Path(__file__).resolve()),'whisper'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=err,
-        text=True,encoding='utf-8',creationflags=studio.CREATE_FLAGS,
+        text=True,encoding='utf-8',
         env={**os.environ,'HF_HUB_OFFLINE':'1','PYTHONIOENCODING':'utf-8'}
-    ) as p:
+    ) as p, p.stdout:
         expired=threading.Event()
         def timeout():
             if p.poll() is None:
@@ -223,12 +245,24 @@ def whisper_worker(d):
 def generate(studio,s,data,progress):
     a,b,_,_,audio=studio.render_options(s,data)
     method=data.get('method')
-    if method=='ocr':words=screen(studio,s,a,b,data.get('region'),progress)
+    from ai_analysis import Cache
+    folder=Path(studio.ai_local.preferences(studio.DATA)['storage'])
+    if method=='ocr':
+        rect=region(data.get('region'))
+        identity=json.dumps(rect)
+        model=tesseract_path()
+        stamp=Path(model).stat().st_mtime_ns
+        compute=lambda:screen(studio,s,a,b,rect,progress)
     elif method=='whisper':
-        folder=Path(studio.ai_local.preferences(studio.DATA)['storage'])
-        words=whisper(studio,s,a,b,audio,folder,progress)
+        if audio is None:raise ValueError('Select an audio track for Whisper transcription.')
+        identity=str(audio)
+        model=folder/'whisper-small'/'model.bin'
+        stamp=model.stat().st_mtime_ns if model.is_file() else 0
+        compute=lambda:whisper(studio,s,a,b,audio,folder,progress)
     else:raise ValueError('Select a subtitle detection method.')
-    return {'words':words}
+    with closing(Cache(folder,s)) as cache:
+        words=cache.get(f'subtitle/v1/{method}/{a:.6f}/{b:.6f}/{identity}/{stamp}',compute,{'type':'array'})
+        return {'words':words}
 
 
 def snapshot(studio,s,a,b,relative=None):
@@ -249,11 +283,13 @@ def ass_time(seconds):
 
 
 def ass(doc,w,h):
-    style=doc['style']
+    style={**DEFAULT_STYLE,**doc['style']}
     color=style['color'][1:]
     bgr=color[4:6]+color[2:4]+color[:2]
     size=round(h*style['size']/100)
-    outline=max(2,round(size*.075))
+    outline=round(size*style['outline']/100,2)
+    edge=style['outline_color'][1:]
+    edge=edge[4:6]+edge[2:4]+edge[:2]
     y=round(h*style['position']/100)
     header=f"""[Script Info]
 ScriptType: v4.00+
@@ -264,7 +300,7 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding
-Style: Caption,Arial,{size},&H00{bgr},&H00{bgr},&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,{outline},0,5,0,0,0,1
+Style: Caption,{style['font']},{size},&H00{bgr},&H00{bgr},&H00{edge},&H00000000,-1,0,0,0,100,100,0,0,1,{outline},0,5,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

@@ -199,16 +199,17 @@ def highlights(events,duration,opts,count,signal):
     return sorted(groups,key=lambda g:(-len(g['events']),-g['score'],g['start']))[:count]
 
 
-def scan(studio,s,prepared,count,audio,progress):
+def scan(studio,s,prepared,count,audio,progress,include_presence=False,scopes=None):
     cv,np = vision()
     opts,templates,w,h=prepared
     fps=5
     events=[]
     visible=set()
+    open_events={}
     def frames(pipe):
         import activity
         activity.stage('OpenCV','Matching reference images in successive frames')
-        i=0
+        i=0;last_image=-5
         while True:
             raw=studio.exact_read(pipe,w*h)
             if len(raw)!=w*h:
@@ -226,15 +227,35 @@ def scan(studio,s,prepared,count,audio,progress):
                 if score>=opts['threshold'] and label not in visible:
                     events.append(dict(t=min(i/fps,s['duration']),label=label,score=round(score,4)))
                     activity.emit('OpenCV',f'{label} · {i/fps:.2f}s · {score:.0%} similarity','highlight')
+                    if i-last_image>=fps*3:
+                        sample=cv.resize(frame,(256,max(1,round(h*256/w))),interpolation=cv.INTER_AREA)
+                        ok,encoded=cv.imencode('.jpg',sample)
+                        if ok:activity.emit('OpenCV',f'{label} matched at {i/fps:.2f}s','frame',image=base64.b64encode(encoded).decode())
+                        last_image=i
                     visible.add(label)
+                    if include_presence:open_events[label]=events[-1]
                 elif score<opts['threshold']-.06:
                     visible.discard(label)
+                    if label in open_events:open_events.pop(label)['end']=min(i/fps,s['duration'])
             if i%10==0:
                 progress(min(86,2+84*i/fps/s['duration']),f'Scanning HUD · {len(events)} events')
             i+=1
+        for event in open_events.values():event['end']=min(i/fps,s['duration'])
     studio.ff_stream(['-i',str(s['path']),'-map',f"0:{s['video_index']}",'-an','-vf',f'fps={fps},scale={w}:{h}:flags=area,format=gray','-threads','1','-f','rawvideo','pipe:1'],frames)
+    import cinematics
+    if scopes is not None:events=[event for event in events if any(a<=event['t']<b for a,b in scopes)]
     signal=[]
     if events and opts['signals']:
-        signal=studio.analyze(s,30,1,audio,lambda p,msg:progress(87+.11*p,f'{msg} · {len(events)} events'),signals_only=True)
-    return dict(clips=highlights(events,s['duration'],opts,count,signal),events=events,timeline=[],audio_used=bool(signal and audio is not None))
+        signal=studio.recording_signals(s,audio,lambda p,msg:progress(87+.11*p,f'{msg} · {len(events)} events'))['general']
+    if scopes is None:
+        clips=highlights(events,s['duration'],opts,count,signal)
+    else:
+        clips=[]
+        for a,b in scopes:
+            local=[event for event in events if a<=event['t']<b]
+            for clip in highlights(local,s['duration'],opts,count,signal):
+                clip['start']=max(a,clip['start']);clip['end']=min(b,clip['end'])
+                if clip['end']-clip['start']>=.25:clips.append(clip)
+        clips=sorted(clips,key=lambda c:(-len(c['events']),-c['score'],c['start']))[:count]
+    return dict(clips=clips,events=events,timeline=[],audio_used=bool(signal and audio is not None))
 
