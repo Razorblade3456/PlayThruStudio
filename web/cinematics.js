@@ -129,3 +129,16 @@ $('captureFrame').onclick=()=>{
   },'image/png');
 };
 
+
+function updateCinemaVisibility(){
+  const show=$('showCinematics').checked;
+  $('cinemaPanel').hidden=$('footageField').hidden=$('cinemaTimeline').hidden=!show;
+  if(show&&source)loadCinematics();
+  else if(!show){$('footage').value='entire';cinematicRows=[];reviewDirty=false;$('cinemaTimeline').replaceChildren();}
+}
+$('showCinematics').onchange=()=>{
+  localStorage.setItem('playthru.showCinematics',String($('showCinematics').checked));
+  updateCinemaVisibility();
+};
+$('showCinematics').checked=localStorage.getItem('playthru.showCinematics')==='true';
+updateCinemaVisibility();

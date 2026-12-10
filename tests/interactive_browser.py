@@ -34,8 +34,16 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
         el('path').fill(str(video));el('importPath').click()
         el('length').select_option('custom');el('customLength').fill('3')
         el('scan').click();neg=page.locator('.negative-row')
+        expect(page.locator('.clip').first).to_be_visible()
+        expect(neg).to_have_count(0)
+        expect(el('cinemaPanel')).to_be_hidden()
+        el('cleanerPanel').locator('summary').click()
+        el('cleanerScan').click()
         expect(neg).to_have_count(3)
-        page.get_by_text('Unwanted footage',exact=True).click()
+        expect(neg.first.locator('img')).to_be_visible()
+        el('cleanerScan').click()
+        expect(el('notice')).to_contain_text('Loaded cached')
+        el('cleanerPanel').locator('summary').click()
         expect(page.locator('#negativeMarkers .negative')).to_have_count(3)
         assert abs(float(neg.first.get_by_label('End (s)').get_attribute('max'))-8)<.1
         assert abs(float(neg.first.get_by_label('End (s)').input_value())-1.2)<.21
@@ -91,13 +99,36 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
         expect(el('playScope')).to_have_text('Highlight preview')
         el('subtitleEnabled').uncheck()
         el('start').fill('0');el('start').press('Tab');el('end').fill('5');el('end').press('Tab')
-        neg.first.get_by_role('button',name='Loading').click()
+        el('cleanerPanel').locator('summary').click()
+        el('negativeCopy').click()
+        expect(el('notice')).to_contain_text('Timestamps copied')
+        cleaner_edge=page.locator('.cleaner-timeline-range .end').first
+        el('previewFilmstrip').scroll_into_view_if_needed()
+        edge=cleaner_edge.bounding_box()
+        page.mouse.move(edge['x']+edge['width']/2,edge['y']+7);page.mouse.down()
+        page.mouse.move(edge['x']+edge['width']/2+20,edge['y']+7,steps=4)
+        wait('absoluteClock()>1.25')
+        page.mouse.up()
+        assert float(neg.first.get_by_label('End (s)').input_value())>1.25
+        el('negativeUndo').click()
+        assert abs(float(neg.first.get_by_label('End (s)').input_value())-1.2)<.21
+        neg.first.get_by_role('button',name='Loading',exact=True).click()
         expect(el('playScope')).to_have_text('Full recording')
+        neg.first.get_by_role('button',name='After section').click()
+        wait('Math.abs(absoluteClock()-1.2)<.22')
         neg.first.get_by_label('End (s)').fill('1');neg.first.get_by_label('End (s)').press('Tab')
         neg.first.get_by_role('button',name='Remove from edit').click()
         assert page.evaluate('editCuts()')==[[0,1]]
         el('editUndo').click();wait('editCuts().length===0')
         el('editRedo').click();wait('editCuts().length===1')
+        el('cleanerExport').click()
+        expect(el('notice')).to_contain_text('_Cleaned_',timeout=90000)
+        clean=next((root/'exports').glob('*_Cleaned_*.mp4'))
+        cleaned=studio.probe(clean)
+        assert abs(cleaned['duration']-7)<.1 and len(cleaned['audio'])==1
+        clean.unlink()
+        el('negativeAdd').click();expect(neg).to_have_count(4)
+        neg.last.get_by_role('button',name='Delete section').click();expect(neg).to_have_count(3)
         page.get_by_role('button',name='Sound Library').click()
         el('soundsImport').set_input_files(files)
         rows=page.locator('.sound-row');expect(rows).to_have_count(4)
@@ -162,6 +193,6 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
         el('scan').click();wait('!busy')
         assert page.evaluate('candidates.every(c=>c.start>=1)')
         assert not errors,errors
-        print('PASS automatic preview, sampled drag/trim, undo/redo, four audio imports, favorites/search/audition, negative boundaries and cut exports with two verified cues, combined vertical effects, cursor zoom, scrolling and edge auto-pan.')
+        print('PASS automatic preview, sampled drag/trim, undo/redo, four audio imports, favorites/search/audition, negative boundaries and cut exports with two verified cues, combined vertical effects, cleaned full recording, timestamp copying, cursor zoom, scrolling and edge auto-pan.')
     finally:
         server.terminate();server.wait()

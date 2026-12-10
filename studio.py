@@ -393,8 +393,15 @@ def start_job(kind, data, previous=None):
             ratio=min(1,960/max(s['width'],s['height']))
             w,h=[max(1,round(s[k]*ratio)) for k in ('width','height')]
             with references.database(DATA) as db:
-                opts,templates=references.prepare(db,profile,w,h,include_negative=True)
+                opts,templates=references.prepare(db,profile,w,h,metadata=True)
             prepared=(opts,templates,w,h)
+    elif kind in ('cleaner','cleaner-export'):
+        if kind=='cleaner':
+            if not data.get('profile'):raise ValueError('Choose a game with Negative References.')
+        else:
+            audio=audio_for(s,data.get('audio'))
+            scopes=editor.remaining_ranges([(0,s['duration'])],data.get('cuts',[]),s['duration'])
+            if not data.get('cuts') or not scopes:raise ValueError('Select unwanted sections and leave some footage to export.')
     elif kind in ('cinematics','combine'):
         audio=audio_for(s,data.get('audio'))
         if kind=='cinematics':ai_local.require_packages({'scenedetect':'scenedetect',**ai_local.VISION_PACKAGES})
@@ -445,6 +452,8 @@ def start_job(kind, data, previous=None):
             elif kind=='mascot':
                 import mascot
                 result=mascot.export(sys.modules[__name__],s,data,update,cancel)
+            elif kind=='cleaner':result=references.cleaner(sys.modules[__name__],s,data,update)
+            elif kind=='cleaner-export':result=cinematics.combine(sys.modules[__name__],s,scopes,audio,update,label='Cleaned')
             elif kind=='cinematics':result=cinematics.detect(sys.modules[__name__],DATA,s,data,audio,update)
             elif kind=='combine':result=cinematics.combine(sys.modules[__name__],s,scopes,audio,update)
             elif kind=='subtitles': result=subtitles.generate(sys.modules[__name__],s,data,update)
@@ -602,7 +611,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path=='/api/import': result=import_source(data.get('path',''))
             elif path=='/api/pick':
                 p=pick_file(); result=import_source(p) if p else {'cancelled':True}
-            elif path in ('/api/analyze','/api/preview','/api/export','/api/ai','/api/subtitles','/api/cinematics','/api/combine','/api/mascot'):
+            elif path in ('/api/analyze','/api/preview','/api/export','/api/ai','/api/subtitles','/api/cinematics','/api/combine','/api/mascot','/api/cleaner','/api/cleaner-export'):
                 if path in ('/api/ai','/api/analyze'):data={key:value for key,value in data.items() if not key.startswith('_')}
                 result=start_job(path.rsplit('/',1)[-1],data)
             elif path=='/api/mascot-library':

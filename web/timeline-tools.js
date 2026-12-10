@@ -50,7 +50,7 @@
    for(const data of thumbnail.images){const img=new Image();img.src='data:image/jpeg;base64,'+data;img.alt='';img.draggable=false;strip.append(img);}
   }else if(changed||!pending)queueSample();
   bindScrub(strip,()=>[origin,origin+span],true);
-  window.attachClipBlock(strip,s,origin,span);strip.append(playhead);drawRuler();updateScroll();updateHead();
+  window.attachClipBlock(strip,s,origin,span);strip.append(playhead);window.paintCleanerTimeline?.(strip,origin,span);drawRuler();updateScroll();updateHead();
  };
  document.addEventListener('click',e=>{if(e.target.closest('.clip')){pan=null;tracks();}if(e.target.closest('.clip,#preview'))queueSample();});
  function drawRuler(){

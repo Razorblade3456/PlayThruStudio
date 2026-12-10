@@ -49,6 +49,7 @@ if __name__=='__main__':
             loc('scan').click();loc('aiCancel').click()
             expect(loc('notice')).to_contain_text('cancelled',timeout=30000)
             expect(loc('aiResources')).to_contain_text('No AI model loaded')
+            page.evaluate("document.querySelector('#showCinematics').click()")
             loc('cinemaPanel').locator('summary').click()
             loc('cinemaDetect').click()
             expect(loc('cinemaRows').locator('article')).to_have_count(1,timeout=45000)

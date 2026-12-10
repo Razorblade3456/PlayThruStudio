@@ -29,11 +29,12 @@ async function display(state) {
   $('aiReference').replaceChildren(new Option('No game profile',''),...state.games.filter(g=>g.refs.some(r=>r.kind!=='negative')).map(g=>new Option(g.name,g.id)));
   if([...$('aiReference').options].some(o=>o.value===selected))$('aiReference').value=selected;
   if(typeof syncCinemaReference==='function')syncCinemaReference(state);
+  window.cleanerProfiles?.(state);
   const version = ++revision;
   const game = currentGame();
   $('profile').replaceChildren(new Option('General Mode','general'), new Option('AI Agent','ai'), ...state.games.map(g=>new Option(g.name,g.id)));
   $('profile').value = state.active;
-  $('modeHint').textContent = game ? (game.refs.length ? 'Scanning with '+game.name+' · '+game.refs.length+' HUD references' : game.name+' has no references. Add a screenshot or use General Mode.') : 'General Mode · movement, scene changes and audio';
+  $('modeHint').textContent = game ? (game.refs.some(r=>r.kind!=='negative') ? 'Scanning with '+game.name+' · '+game.refs.filter(r=>r.kind!=='negative').length+' positive references' : game.name+' has no references. Add a screenshot or use General Mode.') : 'General Mode · movement, scene changes and audio';
   const aiMode=state.active==='ai';
   $('profile').closest('.modes').dataset.mode=aiMode?'ai':game?'reference':'general';
   $('aiPanel').hidden=!aiMode;

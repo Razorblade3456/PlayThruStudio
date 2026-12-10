@@ -33,6 +33,15 @@ with TemporaryDirectory() as tmp:
         if q=="blur":
             top=np.frombuffer(read(['-an','-vf','crop=1080:200:0:100,scale=1:1,format=gray','-f','rawvideo']),np.uint8)
             assert np.where(top>170)[0][0]==np.where(gray>170)[0][0]
+    import cinematics
+    result=cinematics.combine(studio,s,[(0,.4),(.9,3)],s['audio'][0]['index'],lambda *_:None,label='Cleaned')
+    path=studio.MEDIA[result['media']]
+    gray=np.frombuffer(read(['-an','-vf','scale=1:1,format=gray','-f','rawvideo']),np.uint8)
+    pcm=np.frombuffer(read(['-vn','-ac','1','-ar','48000','-f','s16le']),'<i2').astype(float)
+    flash=np.where(gray>170)[0][0]/30
+    tone=np.where(abs(pcm)>1200)[0][0]/48000
+    assert abs(flash-1)<.07 and abs(flash-tone)<.065,(flash,tone)
+    print('PASS cleaned recording shifted flash and tone together; AV offset ms',round(1000*(flash-tone),2))
     # Motion and sound after a one-second hold must move by the same amount.
     hold=dict(rect=[.25,.25,.5,.5],time=.75,duration=2,zoom=1,freeze=True,freeze_duration=1,sound='Tap')
     studio.DATA=root

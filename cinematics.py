@@ -127,12 +127,12 @@ def detect(studio,root,s,data,track,progress):
         return dict(regions=accepted[:500],cache_hits=cache.hits)
 
 
-def combine(studio,s,spans,track,progress):
+def combine(studio,s,spans,track,progress,label='All_Cutscenes'):
     """Encode each discontinuous range once, then mux and encode audio continuously."""
     folder=studio.EXPORTS;folder.mkdir(parents=True,exist_ok=True)
     mid=uuid.uuid4().hex
     name=re.sub(r'[^A-Za-z0-9._-]+','_',Path(s['name']).stem).strip('._')[:60] or 'recording'
-    final=folder/f'{name}_All_Cutscenes_{mid[:8]}.mp4'
+    final=folder/f'{name}_{label}_{mid[:8]}.mp4'
     total=sum(b-a for a,b in spans)
     elapsed=0
     file_fps=max(1,min(120,s['fps'] or 30))
@@ -145,7 +145,7 @@ def combine(studio,s,spans,track,progress):
             cmd+=['-an'] if track is None else ['-map',f'0:{track}','-af','apad','-c:a','pcm_s16le','-ar','48000','-ac','2']
             cmd+=['-vf',f'fps={file_fps},scale=trunc(iw/2)*2:trunc(ih/2)*2','-filter_threads','2',
                   '-c:v','libx264','-pix_fmt','yuv420p','-preset','fast','-crf','18','-threads','4']
-            message=f'Encoding cinematic {i} of {len(spans)}'
+            message=f'Encoding retained section {i} of {len(spans)}'
             activity.stage('FFmpeg',message)
             base=elapsed
             studio.encode(cmd,target,lambda seconds:progress(min(94,94*(base+max(0,seconds))/total),message))
@@ -153,7 +153,7 @@ def combine(studio,s,spans,track,progress):
             elapsed+=b-a
         listing=work/'cutscenes.txt';listing.write_text('\n'.join(entries)+'\n',encoding='ascii')
         temp=work/'combined.mp4'
-        progress(96,'Combining cinematics in recording order')
+        progress(96,'Joining sections in recording order')
         studio.encode(['-f','concat','-safe','1','-i',str(listing),'-c:v','copy',
                        *(['-an'] if track is None else ['-c:a','aac','-b:a','256k']),'-movflags','+faststart'],temp)
         info=studio.probe(temp)
