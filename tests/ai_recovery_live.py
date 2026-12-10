@@ -135,7 +135,7 @@ def exercise(root,fixture):
                 page.goto(url)
                 loc('profile').select_option('ai')
                 loc('path').fill(str(fixture.resolve()));loc('importPath').click()
-                loc('aiContent').select_option('Movie');loc('aiCount').fill('1');loc('aiDuration').fill('8')
+                loc('aiContent').select_option('Movie');loc('aiCount').fill('1');loc('length').select_option('custom');loc('customLength').fill('8')
                 page.get_by_label('Powerful Dialogue',exact=True).check()
                 loc('aiInstructions').fill(req['instructions']+' Match the dialogue.')
                 page.locator('#hybridAdvanced summary').click();loc('aiSpeech').select_option('first')

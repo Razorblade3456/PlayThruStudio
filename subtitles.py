@@ -39,20 +39,35 @@ def validate(d,duration):
         raise ValueError('Choose a valid subtitle font, size, colors, outline, position and animation.')
     words=d.get('words',[])
     if not isinstance(words,list) or len(words)>3000:raise ValueError('Too many subtitle words.')
+    entries=[]
+    for word in words:
+        if not isinstance(word,dict):raise ValueError('Invalid subtitle entry.')
+        phrase=' '.join(str(word.get('text') or '').split())
+        if len(phrase)>160 or any(ord(ch)<32 for ch in phrase):
+            raise ValueError('Use up to 160 characters per subtitle box.')
+        if phrase:entries.append((phrase,word))
+    limit=round(duration*1000)
+    if len(entries)*10>limit:raise ValueError('Too many words for the selected clip duration.')
+    def millis(value,fallback):
+        try:return round(float(value)*1000)
+        except (ValueError,TypeError,OverflowError):return fallback
     cleaned=[]
-    for i,word in enumerate(words,1):
-        try:
-            text=str(word['text']).strip()
-            a,b=float(word['start']),float(word['end'])
-        except (KeyError,TypeError,ValueError):raise ValueError(f'Enter valid text and times for word {i}.')
-        if not 1<=len(text)<=100 or any(ch.isspace() or ord(ch)<32 for ch in text):
-            raise ValueError(f'Enter a single word for row {i}.')
-        if not (0<=a<b<=duration+.0006 and b-a>=.009):
-            raise ValueError(f'Word {i} must have a start and end inside the clip.')
-        cleaned.append(dict(text=text,start=round(a,3),end=min(duration,round(b,3))))
-    cleaned.sort(key=lambda x:x['start'])
-    if any(a['end']>b['start'] for a,b in zip(cleaned,cleaned[1:])):
-        raise ValueError('Word times cannot overlap.')
+    previous=0
+    for index,(text,word) in enumerate(entries):
+        latest=limit-10*(len(entries)-index-1)
+        start=max(previous,min(latest-10,millis(word.get('start'),previous)))
+        end=max(start+10,min(latest,millis(word.get('end'),start+100)))
+        cleaned.append(dict(text=text,start=start/1000,end=end/1000))
+        if isinstance(word.get('parts'),list):
+            parts=[]
+            for part in word['parts'][:40]:
+                if not isinstance(part,dict):continue
+                label=' '.join(str(part.get('text') or '').split())
+                left,right=millis(part.get('start'),-1),millis(part.get('end'),-1)
+                if 0<len(label)<=160 and start<=left<right<=end and (not parts or left>=round(parts[-1]['end']*1000)):
+                    parts.append(dict(text=label,start=left/1000,end=right/1000))
+            if len(parts)>1:cleaned[-1]['parts']=parts
+        previous=end
     return dict(words=cleaned,style=dict(size=size,position=position,color=color,animation=animation,font=font,
                                         outline=outline,outline_color=outline_color))
 
@@ -181,12 +196,12 @@ def screen(studio,s,start,end,rect,progress):
     return normalized_words(cues,duration)
 
 
-def whisper(studio,s,start,end,audio,folder,progress):
+def whisper(studio,s,start,end,audio,folder,progress,language=None):
     if audio is None:raise ValueError('Select an audio track for Whisper transcription.')
     model_path=folder/'whisper-small'
     if not (model_path/'model.bin').is_file():
         raise ValueError('Install Whisper Small in AI Setup before using Audio Detection.')
-    request=dict(path=str(s['path']),start=start,end=end,audio=audio,model=str(model_path),ffmpeg=studio.tool('ffmpeg'))
+    request=dict(language=language,path=str(s['path']),start=start,end=end,audio=audio,model=str(model_path),ffmpeg=studio.tool('ffmpeg'))
     progress(12,'Transcribing the selected clip with Whisper')
     with tempfile.TemporaryFile() as err, studio.child(
         [sys.executable,'-u',str(Path(__file__).resolve()),'whisper'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=err,
@@ -225,22 +240,47 @@ def whisper_worker(d):
     import numpy as np
     try:from faster_whisper import WhisperModel
     except ImportError as exc:raise ValueError('Install the optional Whisper packages using SETUP_AI_WINDOWS.bat. Ollama is optional.') from exc
+    wave=extract_pcm(d)
+    wave=np.frombuffer(wave,'<i2').astype(np.float32)/32768
+    peak=float(np.max(np.abs(wave))) if wave.size else 0
+    if peak<.0001:return []
+    model=WhisperModel(d['model'],device='cpu',compute_type='int8',cpu_threads=3,num_workers=1,local_files_only=True)
+    for retry in (False,True):
+        activity.stage('Whisper','Retrying without voice activity filtering' if retry else 'Detecting dialogue on the selected track')
+        seq,_=model.transcribe(wave,language=d.get('language'),beam_size=3 if retry else 1,vad_filter=not retry,vad_parameters={'threshold':.4,'min_silence_duration_ms':750},condition_on_previous_text=False,word_timestamps=True)
+        words=[]
+        for seg in seq:
+            if retry and (seg.no_speech_prob>.65 or seg.avg_logprob < -1):continue
+            activity.emit('Whisper',f'{seg.start:.2f}–{seg.end:.2f}s · {seg.text.strip()}','transcript',position=float(seg.end))
+            words.extend((w.word,w.start,w.end) for w in (seg.words or []))
+        result=normalized_words(words,d['end']-d['start'])
+        if result:return result
+    return []
+
+def extract_pcm(d):
     command=[d['ffmpeg'],'-hide_banner','-nostdin','-v','error','-ss',str(d['start']),'-threads','2','-i',d['path'],
              '-t',str(d['end']-d['start']),'-map',f"0:{d['audio']}",'-vn','-ac','1','-ar','16000','-f','s16le','pipe:1']
     activity.stage('FFmpeg','Extracting audio for the selected clip')
     p=subprocess.run(command,capture_output=True,timeout=120,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     if p.returncode:raise ValueError('FFmpeg could not read the selected audio track.')
-    wave=np.frombuffer(p.stdout,'<i2').astype(np.float32)/32768
-    if not len(wave) or np.max(np.abs(wave))<.0001:return []
-    model=WhisperModel(d['model'],device='cpu',compute_type='int8',cpu_threads=3,num_workers=1,local_files_only=True)
-    activity.stage('Whisper','Decoding dialogue and word timestamps')
-    seq,_=model.transcribe(wave,beam_size=1,vad_filter=True,condition_on_previous_text=False,word_timestamps=True)
-    words=[]
-    for seg in seq:
-        activity.emit('Whisper',f'{seg.start:.2f}–{seg.end:.2f}s · {seg.text.strip()}','transcript',position=float(seg.end))
-        words.extend((w.word,w.start,w.end) for w in (seg.words or []))
-    return normalized_words(words,d['end']-d['start'])
+    # Apply the same bounded gain to quiet tracks for audition and inference.
+    import numpy as np
+    samples=np.frombuffer(p.stdout,'<i2')
+    if samples.size:
+        peak=max(abs(int(samples.min())),abs(int(samples.max())))
+        if 4<=peak<4096:
+            return (samples.astype(np.float32)*min(8,4096/peak)).astype('<i2').tobytes()
+    return p.stdout
 
+def audition(studio,s,a,b,audio):
+    import io,wave
+    if audio is None:raise ValueError('Choose an audio track to listen to.')
+    pcm=extract_pcm(dict(ffmpeg=studio.tool('ffmpeg'),path=str(s['path']),start=a,end=b,audio=audio))
+    buf=io.BytesIO()
+    with wave.open(buf,'wb') as out:
+        out.setparams((1,2,16000,0,'NONE',''))
+        out.writeframes(pcm)
+    return {'wav':base64.b64encode(buf.getvalue()).decode()}
 
 def generate(studio,s,data,progress):
     a,b,_,_,audio=studio.render_options(s,data)
@@ -255,21 +295,30 @@ def generate(studio,s,data,progress):
         compute=lambda:screen(studio,s,a,b,rect,progress)
     elif method=='whisper':
         if audio is None:raise ValueError('Select an audio track for Whisper transcription.')
-        identity=str(audio)
+        language=data.get('language') or None
+        if language not in (None,'en'):raise ValueError('Choose Auto or English.')
+        identity=f'{audio}/{language}/retry-v2'
         model=folder/'whisper-small'/'model.bin'
         stamp=model.stat().st_mtime_ns if model.is_file() else 0
-        compute=lambda:whisper(studio,s,a,b,audio,folder,progress)
+        compute=lambda:whisper(studio,s,a,b,audio,folder,progress,language)
     else:raise ValueError('Select a subtitle detection method.')
     with closing(Cache(folder,s)) as cache:
-        words=cache.get(f'subtitle/v1/{method}/{a:.6f}/{b:.6f}/{identity}/{stamp}',compute,{'type':'array'})
+        cache_key=f'subtitle/v1/{method}/{a:.6f}/{b:.6f}/{identity}/{stamp}'
+        if method=='whisper':
+            # Keep successful older transcripts; retry older empty results once.
+            prior=cache.get(cache_key,None,{'type':'array'})
+            if prior:return {'words':prior}
+            cache_key+='/sensitive-vad'
+        words=cache.get(cache_key,compute,{'type':'array'})
         return {'words':words}
 
 
-def snapshot(studio,s,a,b,relative=None):
+def snapshot(studio,s,a,b,relative=None,thumbnail=False):
     t=(b-a)/2 if relative is None else float(relative)
     if not 0<=t<b-a:raise ValueError('Choose a frame time inside this clip.')
+    scale='192:120' if thumbnail else '800:560'
     cmd=[studio.tool('ffmpeg'),'-hide_banner','-nostdin','-v','error','-ss',str(a+t),'-i',str(s['path']),
-         '-map',f"0:{s['video_index']}",'-frames:v','1','-vf','scale=800:560:force_original_aspect_ratio=decrease:force_divisible_by=2','-an','-c:v','mjpeg','-threads','1','-f','image2pipe','pipe:1']
+         '-map',f"0:{s['video_index']}",'-frames:v','1','-vf',f'scale={scale}:force_original_aspect_ratio=decrease:force_divisible_by=2','-an','-c:v','mjpeg','-threads','1','-f','image2pipe','pipe:1']
     p=studio.run_cmd(cmd,capture_output=True,timeout=20)
     if p.returncode or not p.stdout:raise ValueError('Unable to show a frame from the selected clip.')
     return {'image':base64.b64encode(p.stdout).decode()}

@@ -201,7 +201,7 @@ def clip_bounds(a,b,t,target,total,boundaries):
         return min((v for v in boundaries if lo<=v<=hi and abs(v-x)<=tolerance),key=lambda v:abs(v-x),default=x)
     start=snap(start,0,t)
     end=snap(end,t,total)
-    if end-start<.25 or end-start>180 or not start<=t<=end:
+    if end-start<.25 or end-start>300 or not start<=t<=end:
         start=max(0,min(total-length,t-length/2));end=start+length
     return round(start,3),min(total,round(end,3))
 
@@ -417,7 +417,7 @@ def analyze_full(root,s,d,track,progress):
                 line=dialogue[line_id-1]
                 t=min(b,max(a,(line[0]+line[1])/2))
                 thumb=picture(s,min(t,max(0,s['duration']-1/max(1,s['fps']))),cache,low)
-            start,end=clip_bounds(a,b,t,opts['duration'],s['duration'],visual['cuts']+[v for x in lines_between(lines,t-190,t+190) for v in x[:2]])
+            start,end=clip_bounds(a,b,t,opts['duration'],s['duration'],(visual['cuts']+[v for x in lines_between(lines,t-190,t+190) for v in x[:2]]) if opts.get('natural_ending',True) else [])
             extent=cinematics.bounds(start,end,t,scopes)
             if extent is None:continue
             start,end=extent

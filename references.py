@@ -30,6 +30,9 @@ def database(folder):
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS games(id TEXT PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE,settings TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS refs(id TEXT PRIMARY KEY,game TEXT REFERENCES games ON DELETE CASCADE,label TEXT,crop TEXT,region TEXT,image BLOB,thumb BLOB)")
+        columns={row[1] for row in db.execute('PRAGMA table_info(refs)')}
+        if 'kind' not in columns:db.execute("ALTER TABLE refs ADD COLUMN kind TEXT NOT NULL DEFAULT 'positive'")
+        if 'sensitivity' not in columns:db.execute("ALTER TABLE refs ADD COLUMN sensitivity REAL")
         db.execute("CREATE TABLE IF NOT EXISTS prefs(active TEXT)")
         if not db.execute("SELECT 1 FROM prefs").fetchone():
             db.execute("INSERT INTO prefs VALUES ('general')")
@@ -40,7 +43,7 @@ def database(folder):
 def state(db):
     games = []
     for g in db.execute("SELECT * FROM games ORDER BY name COLLATE NOCASE"):
-        refs = [dict(r) for r in db.execute("SELECT id,label,crop,region FROM refs WHERE game=? ORDER BY rowid", (g['id'],))]
+        refs = [dict(r) for r in db.execute("SELECT id,label,crop,region,kind,sensitivity FROM refs WHERE game=? ORDER BY rowid", (g['id'],))]
         for r in refs:
             for key in ('crop','region'):
                 r[key] = json.loads(r[key])
@@ -134,19 +137,25 @@ def change(db, data):
                 raise ValueError("The scan region must be at least as large as the HUD crop.")
             scale = min(1,180/max(patch.shape[:2]))
             thumb = cv.imencode('.png',cv.resize(patch,(max(1,round(patch.shape[1]*scale)),max(1,round(patch.shape[0]*scale)))))[1].tobytes()
-            db.execute("INSERT INTO refs VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label,crop=excluded.crop,region=excluded.region,thumb=excluded.thumb",(rid or uuid.uuid4().hex,gid,label,json.dumps(crop),json.dumps(region),raw,thumb))
+            kind=data.get('kind','positive')
+            if kind not in ('positive','negative'):raise ValueError('Choose a reference type.')
+            threshold=float(data['sensitivity']) if data.get('sensitivity') not in (None,'') else None
+            if threshold is not None and not .5<=threshold<=1:raise ValueError('Reference sensitivity must be between 0.50 and 1.')
+            db.execute("INSERT INTO refs VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label,crop=excluded.crop,region=excluded.region,thumb=excluded.thumb,kind=excluded.kind,sensitivity=excluded.sensitivity",
+                       (rid or uuid.uuid4().hex,gid,label,json.dumps(crop),json.dumps(region),raw,thumb,kind,threshold))
     else:
         raise ValueError("Unknown library action.")
     return state(db)
 
 
-def prepare(db, gid, width, height):
+def prepare(db, gid, width, height, include_negative=False):
     cv,_ = vision()
     game = db.execute("SELECT settings FROM games WHERE id=?", (gid,)).fetchone()
     if not game:
         raise ValueError("Unknown game profile.")
     templates = []
     for row in db.execute("SELECT * FROM refs WHERE game=?", (gid,)):
+        if row['kind']=='negative' and not include_negative:continue
         try:
             image = decode(row['image'])
             patch = cv.cvtColor(section(image,json.loads(row['crop'])),cv.COLOR_BGR2GRAY)
@@ -160,7 +169,8 @@ def prepare(db, gid, width, height):
                         variants.append(resized)
             if not variants:
                 raise ValueError("Crop is too small at the scan resolution.")
-            templates.append((row['label'],json.loads(row['region']),variants))
+            item=(row['label'],json.loads(row['region']),variants)
+            templates.append((*item,row['id'],row['kind'],row['sensitivity']) if include_negative else item)
         except (ValueError,cv.error) as exc:
             raise ValueError(f"Reference '{row['label']}': {exc} Edit or remove it in the library.") from exc
     if not templates:
@@ -199,13 +209,14 @@ def highlights(events,duration,opts,count,signal):
     return sorted(groups,key=lambda g:(-len(g['events']),-g['score'],g['start']))[:count]
 
 
-def scan(studio,s,prepared,count,audio,progress,include_presence=False,scopes=None):
+def scan(studio,s,prepared,count,audio,progress,include_presence=False,scopes=None,seconds=None):
     cv,np = vision()
     opts,templates,w,h=prepared
     fps=5
     events=[]
     visible=set()
     open_events={}
+    negatives=[]
     def frames(pipe):
         import activity
         activity.stage('OpenCV','Matching reference images in successive frames')
@@ -216,33 +227,45 @@ def scan(studio,s,prepared,count,audio,progress,include_presence=False,scopes=No
                 break
             frame=np.frombuffer(raw,np.uint8).reshape(h,w)
             best={}
-            for label,rect,variants in templates:
+            for item in templates:
+                label,rect,variants=item[:3]
+                identity,kind,threshold=item[3:] if len(item)>3 else (label,'positive',None)
                 roi=section(frame,rect)
                 for patch in variants:
                     if any(a>b for a,b in zip(patch.shape,roi.shape)):
                         continue
                     score=cv.minMaxLoc(cv.matchTemplate(roi,patch,cv.TM_CCOEFF_NORMED))[1]
-                    best[label]=max(best.get(label,0),score)
-            for label,score in best.items():
-                if score>=opts['threshold'] and label not in visible:
-                    events.append(dict(t=min(i/fps,s['duration']),label=label,score=round(score,4)))
-                    activity.emit('OpenCV',f'{label} · {i/fps:.2f}s · {score:.0%} similarity','highlight')
+                    key=(identity,label,kind,threshold or opts['threshold'])
+                    best[key]=max(best.get(key,0),score)
+            for key,score in best.items():
+                _,label,kind,threshold=key
+                if score>=threshold and key not in visible:
+                    event=dict(t=min(i/fps,s['duration']),label=label,score=round(score,4))
+                    (negatives if kind=='negative' else events).append(event)
+                    activity.emit('OpenCV',f'{kind.title()} reference: {label} · {i/fps:.2f}s · {score:.0%} similarity','highlight')
                     if i-last_image>=fps*3:
                         sample=cv.resize(frame,(256,max(1,round(h*256/w))),interpolation=cv.INTER_AREA)
                         ok,encoded=cv.imencode('.jpg',sample)
                         if ok:activity.emit('OpenCV',f'{label} matched at {i/fps:.2f}s','frame',image=base64.b64encode(encoded).decode())
                         last_image=i
-                    visible.add(label)
-                    if include_presence:open_events[label]=events[-1]
-                elif score<opts['threshold']-.06:
-                    visible.discard(label)
-                    if label in open_events:open_events.pop(label)['end']=min(i/fps,s['duration'])
+                    visible.add(key)
+                    if include_presence or kind=='negative':open_events[key]=event
+                elif score<threshold-.06:
+                    visible.discard(key)
+                    if key in open_events:open_events.pop(key)['end']=min(i/fps,s['duration'])
             if i%10==0:
                 progress(min(86,2+84*i/fps/s['duration']),f'Scanning HUD · {len(events)} events')
             i+=1
         for event in open_events.values():event['end']=min(i/fps,s['duration'])
     studio.ff_stream(['-i',str(s['path']),'-map',f"0:{s['video_index']}",'-an','-vf',f'fps={fps},scale={w}:{h}:flags=area,format=gray','-threads','1','-f','rawvideo','pipe:1'],frames)
-    import cinematics
+    merged=[]
+    for event in events:
+        match=next((prior for prior in reversed(merged[-len(templates):]) if prior['label']==event['label'] and event['t']-prior['t']<.199),None)
+        if match:
+            match['score']=max(match['score'],event['score'])
+            if 'end' in event:match['end']=max(match.get('end',0),event['end'])
+        else:merged.append(event)
+    events=merged
     if scopes is not None:events=[event for event in events if any(a<=event['t']<b for a,b in scopes)]
     signal=[]
     if events and opts['signals']:
@@ -257,5 +280,20 @@ def scan(studio,s,prepared,count,audio,progress,include_presence=False,scopes=No
                 clip['start']=max(a,clip['start']);clip['end']=min(b,clip['end'])
                 if clip['end']-clip['start']>=.25:clips.append(clip)
         clips=sorted(clips,key=lambda c:(-len(c['events']),-c['score'],c['start']))[:count]
-    return dict(clips=clips,events=events,timeline=[],audio_used=bool(signal and audio is not None))
+    if seconds is not None:
+        for clip in clips:
+            left,right=next(((a,b) for a,b in scopes or [(0,s['duration'])] if a<=clip['start']<b),(0,s['duration']))
+            span=min(seconds,right-left)
+            anchor=next((event['t'] for event in clip['events'] if left<=event['t']<right),clip['start'])
+            preferred=max(clip['start'],anchor-span*.8)
+            clip['start']=round(max(left,min(preferred,right-span)),3)
+            clip['end']=round(min(right,clip['start']+span),3)
+            clip['events']=[e for e in clip['events'] if clip['start']<=e['t']<=clip['end']]
+            hits=collections.Counter(e['label'] for e in clip['events'])
+            clip['reasons']=[f'{name} ×{count}' if count>1 else name for name,count in hits.items()]
+        unique=[]
+        for clip in clips:
+            if not any(min(clip['end'],prior['end'])-max(clip['start'],prior['start'])>(clip['end']-clip['start'])*.75 for prior in unique):unique.append(clip)
+        clips=unique
+    return dict(clips=clips,events=events,negative_regions=[e for e in negatives if e.get('end',0)>e['t']],timeline=[],audio_used=bool(signal and audio is not None))
 

@@ -1,6 +1,7 @@
 """PlayThru Studio — local-only gameplay clip editor (Python 3.10+)."""
 from __future__ import annotations
 import activity
+import editor
 import cinematics
 import subtitles
 import ai_local
@@ -59,7 +60,7 @@ def probe(path):
     v = videos[0]
     duration = float(d.get('format',{}).get('duration') or v.get('duration') or 0)
     if not math.isfinite(duration) or duration <= 0: raise ValueError('Recording has no readable duration. Try remuxing it in OBS.')
-    audios = [{'index':s['index'],'codec':s.get('codec_name',''), 'channels':s.get('channels',0), 'title':s.get('tags',{}).get('title') or s.get('tags',{}).get('language') or ''} for s in d['streams'] if s.get('codec_type')=='audio']
+    audios = [{'index':s['index'],'language':s.get('tags',{}).get('language',''),'default':bool(s.get('disposition',{}).get('default')), 'codec':s.get('codec_name',''), 'channels':s.get('channels',0), 'title':s.get('tags',{}).get('title') or s.get('tags',{}).get('language') or ''} for s in d['streams'] if s.get('codec_type')=='audio']
     try:
         a,b = v.get('avg_frame_rate','0/1').split('/'); fps = round(float(a)/float(b),2)
     except (ValueError,ZeroDivisionError): fps = 0
@@ -73,7 +74,8 @@ def import_source(path):
     info = probe(p); sid = uuid.uuid4().hex
     stat=p.stat()
     with LOCK: SOURCES[sid] = {'path':p, 'revision':(stat.st_size,stat.st_mtime_ns), **info}
-    return {'id':sid, **info}
+    with LOCK:MEDIA[sid]=p
+    return {'id':sid,'path':str(p),'revision':[stat.st_size,stat.st_mtime_ns], **info}
 
 
 def source_for(sid):
@@ -290,18 +292,37 @@ def render_options(s, data):
     except (KeyError,ValueError,TypeError): raise ValueError('Enter valid start and end times.')
     if not all(map(math.isfinite,(start,end))) or start<0 or end> s['duration']+.005 or end<=start or end-start<.25: raise ValueError('Clip must be at least 0.25 seconds and within the recording.')
     end=min(end,s['duration'])
-    if end-start>180 and data.get('cinematic_preview') is not True: raise ValueError('Clips can be up to 3 minutes. Use the Cinematics panel for longer regions.')
+    if end-start>300 and data.get('cinematic_preview') is not True: raise ValueError('Clips can be up to 5 minutes. Use the Cinematics panel for longer regions.')
     layout=data.get('layout','horizontal'); framing=data.get('framing','fit')
-    if layout not in ('horizontal','vertical') or framing not in ('fit','crop'): raise ValueError('Invalid framing.')
+    if layout not in ('horizontal','vertical') or framing not in ('fit','crop','blur'): raise ValueError('Invalid framing.')
     return start,end,layout,framing,audio_for(s,data.get('audio'))
+
+
+def picture_zoom(vf,w,h,data):
+    zoom=float(data.get('picture_zoom',1))
+    if not 1<=zoom<=2:raise ValueError('Picture zoom must be between 1 and 2.')
+    if zoom!=1:vf+=f',scale={round(w*zoom/2)*2}:{round(h*zoom/2)*2},crop={w}:{h}'
+    return vf
 
 
 def render(s,data,preview=False,progress=lambda *a:None):
     start,end,layout,framing,audio=render_options(s,data); duration=end-start
     if preview: w,h=(540,960) if layout=='vertical' else (960,540)
     else: w,h=(1080,1920) if layout=='vertical' else (1920,1080)
+    if preview and data.get('quality') in (360,480,720):
+        side=data['quality'];wide=round(side*16/9/2)*2
+        w,h=(side,wide) if layout=='vertical' else (wide,side)
+        if data.get('source_proxy'):
+            scale=min(wide/s['width'],side/s['height'])
+            w,h=[max(2,round(dim*scale/2)*2) for dim in (s['width'],s['height'])]
     if framing=='crop': vf=f'scale={w}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={w}:{h},setsar=1'
     else: vf=f'scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1'
+    if framing=='blur' and layout=='vertical': vf=editor.blurred_frame(w,h,data)
+    vf=picture_zoom(vf,w,h,data)
+    outline=None if preview else editor.reveal_outline(data,w,h,duration)
+    if not preview:
+        vf=editor.reveal_filter(vf,w,h,data,duration)
+        duration=editor.reveal_duration(data,duration)
     folder=CACHE if preview else EXPORTS; folder.mkdir(parents=True,exist_ok=True)
     mid=uuid.uuid4().hex; name=re.sub(r'[^\w.-]+','_',Path(s['name']).stem,flags=re.ASCII).strip('._')[:60] or 'gameplay'
     final=folder/(f'preview_{mid}.mp4' if preview else f'{name}_{int(start):06d}_{layout}_{mid[:8]}.mp4')
@@ -312,15 +333,26 @@ def render(s,data,preview=False,progress=lambda *a:None):
     if burn: vf+=',ass=captions.ass'
     if audio is None: args+=['-an']
     else: args+=['-map',f'0:{audio}','-c:a','aac','-b:a','192k' if preview else '256k','-ac','2']
+    volume=float(data.get('volume',1))
+    if not 0<=volume<=1:raise ValueError('Invalid audio volume.')
+    if audio is not None and volume!=1:args+=['-af',f'volume={volume}']
     args+=['-vf',vf,'-filter_threads','2','-c:v','libx264','-threads','4','-preset','ultrafast' if preview else 'fast','-crf','26' if preview else '18','-pix_fmt','yuv420p']
-    if preview: args+=['-r','30']
+    if not preview:editor.add_sound(args,data,duration,f'0:{audio}' if audio is not None else None,1)
+    if preview: args+=['-r','30','-g','30']
     args+=['-movflags','+faststart']
     activity.stage('FFmpeg',f'Encoding {layout} {"preview" if preview else "export"} · {w} × {h}')
     progress(1,'Encoding preview' if preview else 'Encoding high-quality MP4')
     try:
-        with (tempfile.TemporaryDirectory(dir=folder) if burn else contextlib.nullcontext()) as work:
-            if burn: (Path(work)/'captions.ass').write_text(subtitles.ass(subtitle_doc,w,h),encoding='utf-8-sig')
-            encode(args,tmp,lambda t:progress(min(99,max(1,t/duration*100)), 'Encoding preview' if preview else 'Encoding high-quality MP4'),cwd=work)
+        with (tempfile.TemporaryDirectory(dir=folder) if burn or outline else contextlib.nullcontext()) as work:
+            if outline:(Path(work)/'reveal.ass').write_text(outline,encoding='utf-8-sig')
+            if burn: (Path(work)/'captions.ass').write_text(subtitles.ass(editor.timed_subtitles(subtitle_doc,data),w,h),encoding='utf-8-sig')
+            report=lambda t:progress(min(99,max(1,t/duration*100)), 'Encoding preview' if preview else 'Encoding high-quality MP4')
+            if preview and data.get('quality') and os.name=='nt' and s['width']>=1920:
+                try:encode(['-hwaccel','d3d11va',*args],tmp,report,cwd=work)
+                except ValueError:
+                    activity.emit('FFmpeg','Retrying proxy with software decoding','warning')
+                    encode(args,tmp,report,cwd=work)
+            else:encode(args,tmp,report,cwd=work)
         if not tmp.is_file() or tmp.stat().st_size==0: raise ValueError('FFmpeg produced no output.')
         actual=probe(tmp)
         if (actual['width'],actual['height'])!=(w,h) or abs(actual['duration']-duration)>max(.25,2/max(s['fps'],1)) or (audio is not None and not actual['audio']): raise ValueError('Output verification failed.')
@@ -333,11 +365,15 @@ def render(s,data,preview=False,progress=lambda *a:None):
 
 def start_job(kind, data, previous=None):
     global ACTIVE_JOB
+    if kind in ('export','mascot'):
+        data={**data,'_sound_files':editor.resolve_sounds(DATA,data.get('sounds',[]))}
     if STOPPING.is_set():raise ValueError('PlayThru Studio is closing.')
     s=source_for(data.get('source'))
     scopes=None
     if kind in ('ai','analyze'):
         scopes=data.get('_scopes') if '_scopes' in data else cinematics.scope(DATA,s,data.get('footage'))
+        if data.get('excluded_regions'):
+            scopes=editor.remaining_ranges(scopes if scopes is not None else [(0,s['duration'])],data['excluded_regions'],s['duration'])
         data={**data,'_scopes':scopes}
     if kind=='ai':
         opts=ai_local.options(data)
@@ -349,7 +385,7 @@ def start_job(kind, data, previous=None):
     elif kind=='analyze':
         try: seconds=int(data.get('seconds',45)); count=int(data.get('count',6))
         except (ValueError,TypeError): raise ValueError('Invalid scan settings.')
-        if seconds not in (30,45,60) or not 1<=count<=12: raise ValueError('Invalid scan settings.')
+        if not 1<=seconds<=300 or not 1<=count<=12: raise ValueError('Invalid scan settings.')
         audio=audio_for(s,data.get('audio'))
         prepared=None
         profile=data.get('profile','general')
@@ -357,7 +393,7 @@ def start_job(kind, data, previous=None):
             ratio=min(1,960/max(s['width'],s['height']))
             w,h=[max(1,round(s[k]*ratio)) for k in ('width','height')]
             with references.database(DATA) as db:
-                opts,templates=references.prepare(db,profile,w,h)
+                opts,templates=references.prepare(db,profile,w,h,include_negative=True)
             prepared=(opts,templates,w,h)
     elif kind in ('cinematics','combine'):
         audio=audio_for(s,data.get('audio'))
@@ -365,6 +401,7 @@ def start_job(kind, data, previous=None):
         else:scopes=cinematics.scope(DATA,s,'cutscenes')
     else:
         if kind!='preview' and data.get('cinematic_preview'):raise ValueError('Use Combine & export for complete cinematics.')
+        if kind=='mascot' and data.get('mascot_whole'):data={**data,'start':0,'end':s['duration'],'cinematic_preview':True,'subtitle_enabled':False}
         start,end,*_=render_options(s,data)
         if not data.get('cinematic_preview'):enforce_footage(s,data,start,end)
         if kind=='subtitles':
@@ -384,7 +421,11 @@ def start_job(kind, data, previous=None):
                 old=AI_JOB_HISTORY.popleft()
                 JOBS.pop(old,None)
                 AI_REQUESTS.pop(old,None)
+    if kind=='mascot' or kind=='preview' and data.get('quality'):
+        cancel=threading.Event()
+        with LOCK:CANCEL_AI[jid]=cancel
     def update(p,msg):
+        if kind=='preview' and data.get('quality') and cancel.is_set():raise ai_worker.Cancelled('Preview cancelled.')
         monitor.update(p,msg)
         with LOCK: JOBS[jid].update(progress=round(p),message=msg)
     def worker():
@@ -399,12 +440,21 @@ def start_job(kind, data, previous=None):
                         result.update(fallback_clips=result['clips'],clips=verified)
                     for key in ('failed','search','shortfall','deep_seen'):
                         if key in previous:result[key]=previous[key]
+            elif kind=='preview' and data.get('quality'):
+                result=editor.cached_preview(sys.modules[__name__],s,data,update)
+            elif kind=='mascot':
+                import mascot
+                result=mascot.export(sys.modules[__name__],s,data,update,cancel)
             elif kind=='cinematics':result=cinematics.detect(sys.modules[__name__],DATA,s,data,audio,update)
             elif kind=='combine':result=cinematics.combine(sys.modules[__name__],s,scopes,audio,update)
             elif kind=='subtitles': result=subtitles.generate(sys.modules[__name__],s,data,update)
             elif kind!='analyze': result=render(s,data,kind=='preview',update)
-            elif prepared: result=references.scan(sys.modules[__name__],s,prepared,count,audio,update,scopes=scopes)
+            elif prepared: result=references.scan(sys.modules[__name__],s,prepared,count,audio,update,scopes=scopes,seconds=seconds if 'seconds' in data else None)
             else:result=rank_signals(recording_signals(s,audio,update),s['duration'],seconds,count,audio,update,scopes)
+            if kind in ('export','mascot') and data.get('cuts') and not (data.get('mascot') or {}).get('transparent'):
+                result=editor.cut_export(sys.modules[__name__],result,data,update)
+            if kind in ('ai','analyze') and data.get('natural_ending') and result.get('clips'):
+                editor.natural_endings(sys.modules[__name__],s,result['clips'],data.get('_scopes'),update)
             if result.get('analysis_error'):activity.emit('Python',result['analysis_error'],'warning')
             monitor.finish('done','Complete')
             with LOCK: JOBS[jid].update(state='done',progress=100,message='Complete',result=result)
@@ -457,13 +507,17 @@ class Handler(BaseHTTPRequestHandler):
                     b=f.read(min(remain,256*1024))
                     if not b: break
                     self.wfile.write(b); remain-=len(b)
-        except (BrokenPipeError,ConnectionResetError): pass
+        except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError): pass
     def do_GET(self):
         if not self.valid_host(): return self.send_error(403)
         path=urlparse(self.path).path
         if path=='/':
-            b=(ROOT/'web'/'index.html').read_text(encoding='utf-8').replace('__SESSION_TOKEN__',TOKEN).encode(); self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"); self.end_headers(); self.wfile.write(b); return
-        if path in ('/style.css','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js','/cinematics.js'): return self.send_file(ROOT/'web'/path[1:])
+            b=(ROOT/'web'/'index.html').read_text(encoding='utf-8').replace('__SESSION_TOKEN__',TOKEN).encode(); self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self' data:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"); self.end_headers(); self.wfile.write(b); return
+        if path in ('/style.css','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js','/cinematics.js','/mascot.js','/editor.js','/reveal.js','/editor-ui.js','/timeline-tools.js','/sounds.js','/negative.js'): return self.send_file(ROOT/'web'/path[1:])
+        if path.startswith('/sound-media/'):
+            sound=path.rsplit('/',1)[-1]
+            file=editor.sound_path(DATA,sound)
+            return self.send_file(file) if file else self.send_error(404)
         if path.startswith('/media/') or path.startswith('/download/'):
             mid=path.split('/')[-1]
             with LOCK: p=MEDIA.get(mid)
@@ -502,18 +556,18 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host() or self.headers.get('X-Studio-Token')!=TOKEN: return self.send_error(403)
         try:
             n=int(self.headers.get('Content-Length',0))
-            if n<0 or n>(17*1024**2 if self.path=='/api/library' else 1024**2 if self.path=='/api/subtitles/save' else 65536): raise ValueError('Request too large.')
+            if n<0 or n>(17*1024**2 if self.path in ('/api/library','/api/mascot','/api/mascot-library','/api/editor-projects','/api/sound-library') else 1024**2 if self.path=='/api/subtitles/save' else 65536): raise ValueError('Request too large.')
             data=json.loads(self.rfile.read(n) or b'{}'); path=urlparse(self.path).path
             if path=='/api/library':
                 with references.database(DATA) as db: result=references.change(db,data)
             elif path=='/api/subtitles/style':result=subtitles.preferred_style(DATA,data['style'])
-            elif path in ('/api/subtitles/load','/api/subtitles/save','/api/subtitles/frame'):
+            elif path in ('/api/subtitles/load','/api/subtitles/save','/api/subtitles/frame','/api/subtitles/audio'):
                 s=source_for(data.get('source'))
                 a,b,*_=render_options(s,data)
                 enforce_footage(s,data,a,b)
-                if path.endswith('/frame'):
+                if path.endswith(('/frame','/audio')):
                     if not BUSY.acquire(blocking=False):raise ValueError('Wait for the current job to finish.')
-                    try: result=subtitles.snapshot(sys.modules[__name__],s,a,b,data.get('frame_time'))
+                    try: result=subtitles.audition(sys.modules[__name__],s,a,b,audio_for(s,data.get('audio'))) if path.endswith('/audio') else subtitles.snapshot(sys.modules[__name__],s,a,b,data.get('frame_time'),data.get('thumbnail') is True)
                     finally: BUSY.release()
                 else:result=subtitles.project(DATA,s,a,b,data if path.endswith('/save') else None)
             elif path in ('/api/cinematics-load','/api/cinematics-save'):
@@ -548,9 +602,28 @@ class Handler(BaseHTTPRequestHandler):
             elif path=='/api/import': result=import_source(data.get('path',''))
             elif path=='/api/pick':
                 p=pick_file(); result=import_source(p) if p else {'cancelled':True}
-            elif path in ('/api/analyze','/api/preview','/api/export','/api/ai','/api/subtitles','/api/cinematics','/api/combine'):
+            elif path in ('/api/analyze','/api/preview','/api/export','/api/ai','/api/subtitles','/api/cinematics','/api/combine','/api/mascot'):
                 if path in ('/api/ai','/api/analyze'):data={key:value for key,value in data.items() if not key.startswith('_')}
                 result=start_job(path.rsplit('/',1)[-1],data)
+            elif path=='/api/mascot-library':
+                path=DATA/'mascot-library.json'
+                with LOCK:
+                    if data:
+                        if not all(isinstance(data.get(k),t) for k,t in [('actors',list),('motions',list),('presets',dict)]):raise ValueError('Invalid mascot library.')
+                        DATA.mkdir(parents=True,exist_ok=True)
+                        tmp=path.with_suffix('.partial')
+                        tmp.write_text(json.dumps(data),encoding='utf8');tmp.replace(path)
+                    result=json.loads(path.read_text(encoding='utf8')) if path.exists() else {}
+            elif path=='/api/sound-library':
+                with LOCK:result=editor.sound_library(sys.modules[__name__],data)
+            elif path=='/api/editor-projects':
+                with LOCK:result=editor.projects(DATA,data)
+            elif path=='/api/existing-preview':
+                result=editor.cached_preview(sys.modules[__name__],source_for(data.get('source')),data,lambda *_:None,existing_only=True)
+            elif path=='/api/editor-window':
+                if not BUSY.acquire(blocking=False):raise ValueError('Timeline sampling is available after the current job.')
+                try:result=editor.window(sys.modules[__name__],source_for(data.get('source')),data)
+                finally:BUSY.release()
             elif path=='/api/shutdown':
                 STOPPING.set()
                 self.send_json({'closing':True})
@@ -610,7 +683,7 @@ def main():
     finally:
         stop_jobs()
         server.server_close()
-        for path in set(MEDIA.values()):
+        for path in set(MEDIA.values())-{s['path'] for s in SOURCES.values()}:
             if path.parent==CACHE and path.name.startswith('preview_'):
                 try:path.unlink(missing_ok=True)
                 except OSError:pass

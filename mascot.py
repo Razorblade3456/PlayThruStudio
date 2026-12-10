@@ -1,0 +1,70 @@
+"""Composite client-rendered mascot sprites at 12 fps without storing frame sequences."""
+import base64
+import math
+import uuid
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+
+def export(studio,s,d,progress,cancel):
+    a,b,layout,framing,track=studio.render_options(s,d)
+    duration=studio.editor.reveal_duration(d,b-a) if not d["mascot"].get("transparent") else b-a
+    m=d['mascot']
+    studio.activity.stage('Python','Preparing mascot animation frames')
+    raw=base64.b64decode(m['atlas'],validate=True)
+    if raw[:8]!=b'\x89PNG\r\n\x1a\n' or int.from_bytes(raw[16:20],'big')!=1536 or not 128<=int.from_bytes(raw[20:24],'big')<=4096:
+        raise ValueError('Invalid mascot sprite sheet.')
+    sheet=cv2.imdecode(np.frombuffer(raw,np.uint8),cv2.IMREAD_UNCHANGED)
+    if sheet is None or sheet.ndim!=3 or sheet.shape[2]!=4:raise ValueError('Mascot artwork requires transparency.')
+    order=m['frames']
+    if len(order)!=math.ceil(duration*12) or any(type(i)!=int or not 0<=i<sheet.shape[0]//128*12 for i in order):raise ValueError('Invalid mascot timeline.')
+    alpha=m.get('transparent') is True
+    w,h=(1080,1920) if layout=='vertical' else (1920,1080)
+    size=float(m['size']);x=float(m['x']);y=float(m['y'])
+    if not (.08<=size<=.6 and 0<=x<=1 and 0<=y<=1):raise ValueError('Invalid mascot placement.')
+    folder=studio.EXPORTS;folder.mkdir(parents=True,exist_ok=True)
+    mid=uuid.uuid4().hex
+    out=folder/(f'mascot_{mid[:10]}.'+('mov' if alpha else 'mp4'))
+    tmp=out.with_suffix('.partial'+out.suffix)
+    args=[studio.tool('ffmpeg'),'-v','error','-y','-f','rawvideo','-pix_fmt','bgra','-s','128x128','-r','12','-i','pipe:0']
+    import tempfile
+    with tempfile.TemporaryDirectory(dir=folder) as work:
+        if alpha:args+=['-c:v','qtrle','-pix_fmt','argb']
+        else:
+            args+=['-ss',str(a),'-i',str(s['path'])]
+            vf=(f'scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}' if framing=='crop' else f'scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2')
+            if framing=='blur' and layout=='vertical':vf=studio.editor.blurred_frame(w,h,d)
+            vf=studio.picture_zoom(vf,w,h,d)
+            outline=studio.editor.reveal_outline(d,w,h,b-a)
+            if outline:(Path(work)/'reveal.ass').write_text(outline,encoding='utf-8-sig')
+            vf=studio.editor.reveal_filter(vf,w,h,d,b-a)
+            side=round(min(w,h)*size)
+            graph=f"[1:{s['video_index']}]{vf},setsar=1[base];[0:v]scale={side}:{side}[sprite];[base][sprite]overlay=(W-w)*{x}:(H-h)*{y}"
+            if d.get('subtitle_enabled'):
+                doc=studio.subtitles.project(studio.DATA,s,a,b)
+                (Path(work)/'words.ass').write_text(studio.subtitles.ass(studio.editor.timed_subtitles(doc,d),w,h),encoding='utf-8-sig')
+                graph+=',ass=words.ass'
+            args+=['-filter_complex_threads','2','-filter_complex',graph+'[out]','-map','[out]','-c:v','libx264','-threads','4','-crf','18','-pix_fmt','yuv420p']
+            if track is not None and 'volume' in d:args+=['-af',f"volume={min(1,max(0,float(d['volume'])))}"]
+            if track is not None:args+=['-map',f'1:{track}','-c:a','aac','-b:a','256k']
+        if not alpha:studio.editor.add_sound(args,d,duration,f'1:{track}' if track is not None else None,2)
+        args+=['-t',str(duration),str(tmp.resolve())]
+        studio.activity.stage('FFmpeg','Rendering mascot' + (' with corrected subtitles' if d.get('subtitle_enabled') else ''))
+        try:
+            with tempfile.TemporaryFile() as err, studio.child(args,cwd=work,stdin=-1,stderr=err) as p, p.stdin:
+                for j,index in enumerate(order):
+                    if cancel.is_set():raise studio.ai_worker.Cancelled('Mascot export cancelled.')
+                    row,col=divmod(index,12)
+                    p.stdin.write(sheet[row*128:(row+1)*128,col*128:(col+1)*128].tobytes())
+                    if j%12==0:progress(99*j/len(order),'Rendering mascot')
+                p.stdin.close()
+                if p.wait():raise ValueError('FFmpeg could not render the mascot.')
+            if cancel.is_set():raise studio.ai_worker.Cancelled('Mascot export cancelled.')
+            info=studio.probe(tmp)
+            if abs(info['duration']-duration)>.25:raise ValueError('Mascot export duration mismatch.')
+            tmp.replace(out)
+        finally:tmp.unlink(missing_ok=True)
+    with studio.LOCK:studio.MEDIA[mid]=out
+    return dict(media=mid,name=out.name,path=str(out),size=out.stat().st_size)

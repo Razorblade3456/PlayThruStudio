@@ -17,7 +17,7 @@ function syncHybrid(){
 $('aiPreset').onchange=syncHybrid;
 syncHybrid();
 function aiInputs(){
-  return {low_memory:$('aiLowMemory').checked,content:$('aiContent').value,preset:$('aiPreset').value,duration:$('aiDuration').valueAsNumber,
+  return {low_memory:$('aiLowMemory').checked,content:$('aiContent').value,preset:$('aiPreset').value,duration:clipLength(),
     candidate_count:$('aiCandidates').valueAsNumber,frame_count:$('aiFrames').valueAsNumber,speech_mode:$('aiSpeech').value,reference:$('aiReference').value,
     count:$('aiCount').valueAsNumber,instructions:$('aiInstructions').value,
     categories:[...document.querySelectorAll('#aiCategories :checked')].map(b=>b.value)};

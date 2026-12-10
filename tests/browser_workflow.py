@@ -70,7 +70,8 @@ def main():
             page.locator('video').evaluate('(v)=>v.play()')
             page.locator('video').evaluate("(v)=>new Promise(resolve=>v.currentTime>0?resolve():v.addEventListener('timeupdate',resolve,{once:true}))")
             page.locator('[data-offset="1"]').click()
-            expect(el('previewState')).to_have_text('PREVIEW OUTDATED')
+            expect(el('previewState')).to_have_text('PREVIEW READY')
+            assert page.evaluate('direct'), 'Moving the trim should switch to the live source preview'
             for layout in ['vertical','horizontal']:
                 page.locator('[data-layout="'+layout+'"]').click()
                 el('export').click()

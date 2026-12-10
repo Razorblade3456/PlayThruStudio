@@ -101,7 +101,7 @@ def check_browser(root,recording):
             expect(loc('filename')).to_have_text(recording.name)
             loc('aiContent').select_option('Movie')
             loc('aiPreset').select_option('Express')
-            loc('aiCount').fill('5');loc('aiDuration').fill('6')
+            loc('aiCount').fill('5');loc('length').select_option('custom');loc('customLength').fill('6')
             page.get_by_label('Cinematic Moments',exact=True).check()
             loc('aiInstructions').fill('Find a visually cinematic fast-moving car or a quiet scene with distinct characters. Exclude menus, loading, black and static cards.')
             loc('hybridAdvanced').locator('summary').click()

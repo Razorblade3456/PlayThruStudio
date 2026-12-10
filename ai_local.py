@@ -273,11 +273,12 @@ def options(d):
     content=d.get('content');preset=d.get('preset')
     if content not in TYPES or preset not in PRESETS:raise ValueError('Invalid content type or preset.')
     seconds=float(d.get('duration',30));count=int(d.get('count',3))
-    if not 1<=seconds<=180 or not 1<=count<=12:raise ValueError('Choose 1–12 clips and 1–180 seconds.')
+    if not 1<=seconds<=300 or not 1<=count<=12:raise ValueError('Choose 1–12 clips and 1–300 seconds.')
     instructions=str(d.get('instructions','')).strip()
     if len(instructions)>2000 or ('Custom' in cats and not instructions):
         raise ValueError('Enter custom instructions of up to 2,000 characters.')
     result=dict(categories=list(dict.fromkeys(cats)),content=content,preset=preset,duration=seconds,count=count,instructions=instructions)
+    if 'natural_ending' in d:result['natural_ending']=d['natural_ending'] is True
     if preset in HYBRID:
         default_count,default_frames=HYBRID[preset]
         candidates=int(d.get('candidate_count',default_count));frames=int(d.get('frame_count',default_frames))

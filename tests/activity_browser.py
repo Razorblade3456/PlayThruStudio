@@ -98,7 +98,7 @@ def exercise(root,dialogue,screen):
             get('profile').select_option('ai')
             get('aiContent').select_option('Movie')
             get('aiCount').fill('1')
-            get('aiDuration').fill('8')
+            get('length').select_option('custom');get('customLength').fill('8')
             get('audio').select_option(index=0)
             page.get_by_label('Powerful Dialogue',exact=True).check()
             get('aiInstructions').fill('Find the quiet homecoming where someone says they waited every day. Exclude racing and scenery.')

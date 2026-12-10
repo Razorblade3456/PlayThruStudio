@@ -20,11 +20,9 @@ class SubtitleTests(unittest.TestCase):
 
     def test_overlap_bounds_and_single_word_validation(self):
         good={'text':'Go','start':.5,'end':1}
-        for edit in [dict(start=-.01),dict(end=5),dict(text='two words')]:
-            with self.assertRaises(ValueError):
-                subtitles.validate({'words':[{**good,**edit}]},4)
-        with self.assertRaisesRegex(ValueError,'overlap'):
-            subtitles.validate({'words':[good,dict(text='Next',start=.9,end=1.4)]},4)
+        repaired=subtitles.validate({'words':[dict(text='Go',start=-2,end=1),dict(text='',start=0,end=4),dict(text='Next',start=.9,end=5)]},4)
+        self.assertEqual(repaired['words'],[dict(text='Go',start=0,end=1),dict(text='Next',start=1,end=4)])
+        self.assertEqual(subtitles.validate({'words':[{**good,'text':'Two words!'}]},4)['words'][0]['text'],'Two words!')
         with self.assertRaises(ValueError):subtitles.region([0,0,1.5,1])
 
     def test_ass_style_and_render_control_escaping(self):

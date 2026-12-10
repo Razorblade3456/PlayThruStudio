@@ -26,7 +26,7 @@ async function display(state) {
   const previous = libraryState?.active;
   libraryState = state;
   const selected=$('aiReference').value;
-  $('aiReference').replaceChildren(new Option('No game profile',''),...state.games.filter(g=>g.refs.length).map(g=>new Option(g.name,g.id)));
+  $('aiReference').replaceChildren(new Option('No game profile',''),...state.games.filter(g=>g.refs.some(r=>r.kind!=='negative')).map(g=>new Option(g.name,g.id)));
   if([...$('aiReference').options].some(o=>o.value===selected))$('aiReference').value=selected;
   if(typeof syncCinemaReference==='function')syncCinemaReference(state);
   const version = ++revision;
@@ -43,7 +43,7 @@ async function display(state) {
   if(aiMode)$('modeHint').textContent='AI Agent · local visual and dialogue interpretation';
   $('general').hidden = !game || game.refs.length>0;
   $('generalHint').hidden = !!game||aiMode;
-  $('length').parentElement.hidden = !!game||aiMode;
+  $('length').parentElement.hidden = false;
   $('gameTools').hidden = !game;
   $('renameGame').disabled = $('deleteGame').disabled = !game;
   $('gameName').value = game?.name || '';
@@ -59,7 +59,9 @@ async function display(state) {
   $('signals').checked=game.settings.signals;
   const list=$('refList');
   list.replaceChildren();
-  for (const ref of game.refs) {
+  for(const [kind,title] of [['positive','Positive References'],['negative','Negative References']]){
+   const group=document.createElement('section'),heading=document.createElement('h3');heading.textContent=title;group.append(heading);list.append(group);
+   for (const ref of game.refs.filter(r=>(r.kind||'positive')===kind)) {
     const card=document.createElement('article'), img=document.createElement('img'), name=document.createElement('strong');
     img.alt=ref.label+' crop'; name.textContent=ref.label;
     const edit=document.createElement('button'), del=document.createElement('button');
@@ -75,8 +77,9 @@ async function display(state) {
         await mutate({action:'deleteRef',id:ref.id});
       }
     });
-    card.append(img,name,edit,del); list.append(card);
+    card.append(img,name,edit,del); group.append(card);
     api('reference/'+ref.id+'/thumb').then(r=>{if(version===revision)img.src=imageURL(r.image);}).catch(()=>{img.alt='Missing thumbnail';});
+   }
   }
 }
 
@@ -118,7 +121,7 @@ $('saveSettings').onclick=()=>run(async()=>{
 async function editImage(raw,ref,filename='') {
   const img=new Image(); img.src=imageURL(raw); await img.decode();
   editing={raw,img,id:ref?.id,crop:ref?.crop.slice()||fullRect(),region:ref?.region.slice()||fullRect()};
-  $('eventLabel').value=ref?.label||'';
+  $('eventLabel').value=ref?.label||'';$('refKind').value=ref?.kind||'positive';$('refSensitivity').value=ref?.sensitivity??'';
   $('editingFile').textContent=filename||ref.label;
   $('rectTool').value='crop'; $('refEditor').hidden=false;
   const canvas=$('cropCanvas'), ratio=Math.min(1,1100/img.width);
@@ -136,7 +139,7 @@ $('files').onchange=()=>run(async()=>{const files=Array.from($('files').files);c
 $('cancelRef').onclick=closeEditor;
 $('saveRef').onclick=()=>run(async()=>{
   const {raw,id,crop,region}=editing;
-  await mutate({action:'saveRef',id,crop,region,label:$('eventLabel').value,...(!id&&{image:raw})});
+  await mutate({action:'saveRef',id,crop,region,kind:$('refKind').value,sensitivity:$('refSensitivity').value,label:$('eventLabel').value,...(!id&&{image:raw})});
   editing=null; $('refEditor').hidden=true;
   await nextFile();
 });

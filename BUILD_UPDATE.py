@@ -10,7 +10,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 BOOTSTRAP = ('UPDATE_WINDOWS.bat', 'UPDATE_WINDOWS.ps1', 'UPDATE_README.txt')
 APP = ('activity.py', 'ai_analysis.py', 'ai_hybrid.py', 'ai_local.py', 'ai_quality.py', 'highlight_search.py', 'ai_response.py',
-       'ai_server.py', 'ai_worker.py', 'cinematics.py', 'references.py', 'studio.py', 'subtitles.py',
+       'ai_server.py', 'ai_worker.py', 'cinematics.py', 'mascot.py', 'editor.py', 'references.py', 'studio.py', 'subtitles.py',
        'README.txt', 'TEST_REPORT.txt', 'requirements.txt', 'requirements-ai.txt',
        'SETUP_WINDOWS.bat', 'SETUP_AI_WINDOWS.bat', 'START_PLAYTHRU.bat', 'START_PLAYTHRU_AMD.bat')
 

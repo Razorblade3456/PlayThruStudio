@@ -254,7 +254,7 @@ def analyze(root,s,d,track,progress):
                 if x['hud'] and not (type(line_id)==int and 1<=line_id<=len(dialogue)):
                     t=min(x['hud'],key=lambda e:abs(e['t']-t))['t']
                 bounds=[0,duration,*cut_times]+[v for line in dialogue for v in line[:2]]
-                left,right=media.clip_bounds(a,b,t,opts['duration'],duration,bounds)
+                left,right=media.clip_bounds(a,b,t,opts['duration'],duration,bounds if opts.get('natural_ending',True) else [])
                 extent=cinematics.bounds(left,right,t,scopes)
                 if extent is None:continue
                 left,right=extent

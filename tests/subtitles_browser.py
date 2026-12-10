@@ -73,10 +73,42 @@ def workflow(root,dialogue,screen):
                 output=next((root/'exports').glob('*'+layout+'*.mp4'))
                 assert center_word(output,.95)=='GO'
                 assert center_word(output,1.85)=='TEAM'
+            get('mascotStudio').locator('summary').first.click();get('msOn').check()
+            get('export').click()
+            expect(get('output')).to_contain_text('mascot_',timeout=90000)
+            combined=next((root/'exports').glob('mascot_*.mp4'))
+            assert center_word(combined,.95)=='GO'
+            get('msOn').uncheck()
             select(dialogue,'8','15')
-            get('subtitleMethod').select_option('whisper');get('subtitleGenerate').click()
+            get('subtitleMethod').select_option('whisper');get('speechLanguage').select_option('en')
+            get('speechListen').click();expect(get('speechPlayer')).to_be_visible()
+            get('subtitleGenerate').click()
             expect(get('subtitleStatus')).to_contain_text('words generated',timeout=60000)
             assert 'waited' in rows.locator('input[type=text]').evaluate_all('(els)=>els.map(x=>x.value.toLowerCase())')
+            def words():
+                return rows.evaluate_all("rs=>rs.map(r=>Array.from(r.querySelectorAll('input'),i=>i.value))")
+            original=words()
+            for i in (0,len(original)//2,len(original)-1):
+                rows.nth(i).get_by_role('button').click()
+                assert words()==original[:i]+original[i+1:]
+                get('subtitleUndo').click()
+                assert words()==original
+            rows.first.get_by_role('button').click()
+            rows.last.get_by_role('button').click()
+            assert words()==original[1:-1]
+            page.get_by_label('Word 1',exact=True).fill('Corrected')
+            with page.expect_response(lambda r:r.url.endswith('/api/export')) as submitted:
+                get('export').click()
+            assert submitted.value.ok
+            expect(get('notice')).to_contain_text('vertical',timeout=90000)
+            while rows.count():rows.first.get_by_role('button').click()
+            get('msOn').check()
+            with page.expect_request(lambda r:r.url.endswith('/api/mascot')) as submitted:
+                get('export').click()
+            assert submitted.value.post_data_json['subtitle_enabled'] is False
+            expect(get('notice')).to_contain_text('mascot_',timeout=90000)
+            get('subtitleUndo').click()
+            expect(rows).to_have_count(1)
             assert not errors,errors
             browser.close()
             print('PASS: default off, real OCR region, edits/add/delete/timing/appearance, reload persistence, playback overlay, both rendered exports, audio detection.',flush=True)

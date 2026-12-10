@@ -474,3 +474,11 @@ V1.0 RELEASE VERIFICATION — December 7, 2026
   Automatic extraction is heuristic. It can miss unletterboxed, HUD-free
   cutscenes and may need manual corrections. Separate laptop hardware and a
   broader labeled gaming/movie corpus were unavailable for this release test.
+
+Editing workspace verification
+- All 31 existing unit tests passed. Edge workflows passed for the editor, Reference Library, cutscene detection, subtitles, Mascot Studio and real local AI highlight analysis.
+- Edge played and sought through MP4 and a one-hour synthetic MKV, including playback at 3590 seconds. Verified frame stepping, timeline sampling, splitting, undo, project reopening and cached 480p playback.
+- On a 10-second gameplay excerpt the previous 540p preview took 277 ms and wrote 1,907,165 bytes. The new 480p proxy took 259 ms cold and wrote 1,788,729 bytes. Resolving the cached proxy took 2.42 ms. The cold resolutions differ. Native playback skips preview encoding entirely.
+- A synchronized flash and tone differed by 16.46 ms in the 360p, 480p and 720p proxies and 16.44 ms in the final export at 30 fps.
+- Windows D3D11VA decoding succeeded. A simulated device failure triggered a successful real software encode. Mid-job proxy cancellation left zero partial MP4 files in the temporary cache.
+- Tested corrected subtitles, all ten mascot animations, transparent mascot export, horizontal and vertical video exports and original audio preservation. Browser GPU usage, dropped-frame rates and exact variable-frame-rate stepping were not measured.

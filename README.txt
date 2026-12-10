@@ -199,3 +199,39 @@ Optional Windows browser check: install playwright in the test environment,
 install Edge, then run python tests/browser_workflow.py.
 Optional benchmark: install psutil, then run python tests/benchmark_scan.py.
 See TEST_REPORT.txt for tested conditions and remaining limitations.
+
+MASCOT STUDIO
+Import a recording or select a generated highlight. Open Mascot Studio and use
+Preview selected clip. Drag Remy on the video and insert reactions at the
+playhead. Drag timeline markers or edit the time beside a cue. Export with
+mascot uses the editor layout, selected audio and enabled clip subtitles.
+Entire imported video uses the whole recording and skips clip subtitles.
+The transparent MOV contains only a 128 x 128 alpha sprite at 12 fps.
+
+Use the advanced library controls to import a local JSON file. An alternate
+rig palette uses {"name":"Dusk","skin":"#d8aa92","accent":"#54879a"}.
+For custom artwork, use name and sheet (PNG data URL, 1536 x 1280).
+Rows correspond to the ten library poses; each row contains twelve 128px
+square frames. A new motion uses name and strip (1536 x 128 PNG data URL).
+Start and end external strips at neutral. Imported raster artwork retains
+its baked colors. Remy's editable clothing layer supports all six colors.
+
+EDITING WORKSPACE
+Import a recording to play it directly. The browser chooses its decoder.
+Generate preview creates a reusable proxy for the current trim, framing,
+quality and audio track. Select Original to keep using source playback.
+360, 480 and 720 refer to the shorter output dimension. On Windows,
+large-source proxies try D3D11VA decoding and retry in software if needed.
+Final exports read the source recording.
+
+Open Editing timeline and project for the video, effects, subtitle, mascot,
+audio and sound-effect tracks. Drag across a track to scrub. Sample visible
+footage reads one thumbnail and up to twelve seconds of audio at the playhead.
+Split creates two source ranges accessible with Previous/Next highlight.
+I/O set in/out, S splits, comma/period step by nominal frame duration,
+Space plays or pauses and F enters fullscreen. Ctrl+Z and Ctrl+Shift+Z undo
+and redo. Place one Tap or Chime at the playhead. Volume, picture zoom and
+framing apply to the standard and mascot exports.
+
+Local projects reopen source files by path and check the source revision.
+Save named project makes a checkpoint; committed edits also autosave.
