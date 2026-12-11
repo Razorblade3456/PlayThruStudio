@@ -154,8 +154,8 @@ def combine(studio,s,spans,track,progress,label='All_Cutscenes'):
         listing=work/'cutscenes.txt';listing.write_text('\n'.join(entries)+'\n',encoding='ascii')
         temp=work/'combined.mp4'
         progress(96,'Joining sections in recording order')
-        studio.encode(['-f','concat','-safe','1','-i',str(listing),'-c:v','copy',
-                       *(['-an'] if track is None else ['-c:a','aac','-b:a','256k']),'-movflags','+faststart'],temp)
+        studio.encode(['-f','concat','-safe','1','-i',listing.name,'-c:v','copy',
+                       *(['-an'] if track is None else ['-c:a','aac','-b:a','256k']),'-movflags','+faststart'],temp,cwd=work)
         info=studio.probe(temp)
         if abs(info['duration']-total)>max(.25,len(spans)/file_fps) or bool(info['audio'])!=(track is not None):
             raise ValueError('The combined video failed duration or audio verification.')

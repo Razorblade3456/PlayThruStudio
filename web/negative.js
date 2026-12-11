@@ -1,11 +1,13 @@
 'use strict';
 (()=>{
  const markers=document.createElement('div');markers.id='negativeMarkers';$('timeline').append(markers);
- let regions=[],cuts=[],history=[],reviewEnd=null,profile='';
+ let regions=[],cuts=[],history=[],reviewEnd=null,profile='',diagnostics=[],elapsed=null;
+ const referenceImages=new Map();
  window.editCuts=()=>structuredClone(cuts);
  window.restoreCuts=value=>{cuts=Array.isArray(value)?value:[];draw();};
  window.excludedRegions=()=>$('excludeNegative').checked?regions.filter(r=>r.confirmed).map(r=>[r.start,r.end]):[];
  window.cleanerProfiles=state=>{
+  referenceImages.clear();
   const select=$('cleanerProfile'),previous=select.value;
   const games=state.games.filter(g=>g.refs.some(r=>r.kind==='negative'));
   select.replaceChildren(...games.map(g=>new Option(g.name,g.id)));
@@ -16,7 +18,8 @@
  window.cleanerControls=()=>{
   const blocked=busy||!source;
   $('cleanerScan').disabled=blocked||!$('cleanerProfile').value;
-  $('cleanerProfile').disabled=busy;
+  $('cleanerForce').disabled=$('cleanerScan').disabled;
+  $('cleanerProfile').disabled=$('cleanerPreset').disabled=$('cleanerSensitivity').disabled=busy;
   for(const id of ['negativeAdd','negativeCopy','negativeUndo','negativeAll','cleanerExport'])$(id).disabled=blocked;
   $('negativeAdd').disabled||=!valid();$('negativeCopy').disabled||=!regions.length;
   $('negativeUndo').disabled||=!history.length;$('negativeAll').disabled||=!regions.length;
@@ -30,18 +33,23 @@
   reviewEnd=end;scope(false);nativePlayback(start,!!end);
  }
  function applyCuts(next){checkpoint();cuts=next;checkpoint();draw();}
- $('cleanerScan').onclick=()=>{
+ function scan(reuse){
   reviewEnd=null;
   const game=$('cleanerProfile').value;
-  job('cleaner',{source:source.id,profile:game,reuse:$('cleanerReuse').checked},r=>{
+  job('cleaner',{source:source.id,profile:game,reuse,preset:$('cleanerPreset').value,sensitivity:Number($('cleanerSensitivity').value)},r=>{
    remember();
    const prior=profile===game?regions:[];
-   regions=r.negative_regions.map(e=>prior.find(p=>p.label===e.label&&p.detected===e.t)||
-       {label:e.label,detected:e.t,start:e.t,end:e.end,score:e.score,image:e.image,confirmed:false});
-   profile=game;draw();
+   regions=r.negative_regions.map(e=>{
+    const previous=prior.find(p=>p.label===e.label&&p.detected===e.t);
+    return {...(previous||{label:e.label,detected:e.t,start:e.t,end:e.end,confirmed:false}),
+            reference:e.reference,score:e.score,image:e.image};
+   });
+   profile=game;diagnostics=r.diagnostics||[];elapsed=r.elapsed;draw();
    notice(r.cached?'Loaded cached unwanted footage.':regions.length+' unwanted sections detected.');
   });
- };
+ }
+ $('cleanerScan').onclick=()=>scan($('cleanerReuse').checked);
+ $('cleanerForce').onclick=()=>scan(false);
  $('negativeAdd').onclick=()=>{remember();const s=settings();regions.push({label:'Manual section',start:s.start,end:s.end,confirmed:true});draw();};
  $('negativeUndo').onclick=()=>{const last=history.pop();if(!last)return;regions=last.regions;profile=last.profile;applyCuts(last.cuts);};
  $('negativeCopy').onclick=async()=>{
@@ -55,7 +63,7 @@
   applyCuts(regions.map(r=>[r.start,r.end]));
  };
  $('cleanerExport').onclick=()=>job('cleaner-export',{source:source.id,audio:$('audio').value,cuts:window.editCuts()},displayExport);
- document.addEventListener('recordingchange',()=>{regions=[];cuts=[];history=[];reviewEnd=null;profile='';draw();});
+ document.addEventListener('recordingchange',()=>{regions=[];cuts=[];history=[];reviewEnd=null;profile='';diagnostics=[];elapsed=null;draw();});
  function selected(r){return cuts.findIndex(c=>c[0]===r.start&&c[1]===r.end);}
  function setEdge(r,edge,value,commit=true){
   if(!Number.isFinite(value)||value<0||value>source.duration||(edge==='start'?value>=r.end:value<=r.start))return;
@@ -71,12 +79,29 @@
   let covered=0,end=0;
   for(const [a,b] of [...cuts].sort((x,y)=>x[0]-y[0])){covered+=Math.max(0,b-Math.max(a,end));end=Math.max(end,b);}
   $('cleanerStatus').textContent='Original '+fmt(source.duration,true)+' · Cleaned '+fmt(source.duration-covered,true)+' · '+cuts.length+' selected';
+  const union=[...regions].sort((a,b)=>a.start-b.start);
+  let total=0,priorEnd=0;
+  for(const r of union){total+=Math.max(0,r.end-Math.max(priorEnd,r.start));priorEnd=Math.max(priorEnd,r.end);}
+  if(elapsed!=null)$('cleanerStatus').textContent+=' · Detected '+fmt(total,true)+' · '+elapsed.toFixed(2)+'s elapsed';
+  if(!regions.length&&elapsed!=null){
+   const message=document.createElement('p');message.className='hint';
+   message.textContent=diagnostics.length?'Highest scores: '+diagnostics.map(d=>d.label+' '+Math.round(d.score*100)+'% at '+fmt(d.time,true)+' (threshold '+Math.round(d.threshold*100)+'%)').join(' · '):'No reference fit the scan region at this resolution. Check the crop and scan region.';
+   $('negativeResults').append(message);
+  }
   for(const region of regions){
    const marker=document.createElement('i');marker.className='negative';
    marker.style.left=100*region.start/source.duration+'%';marker.style.width=100*(region.end-region.start)/source.duration+'%';
    marker.title=region.label+' · '+fmt(region.start,true)+' → '+fmt(region.end,true);markers.append(marker);
    const row=document.createElement('div');row.className='cinema-tools negative-row';
    if(region.image){const image=new Image();image.src='data:image/jpeg;base64,'+region.image;image.alt='';image.loading='lazy';row.append(image);}
+   if(region.reference){
+    const ref=new Image();ref.alt='Matching reference crop';ref.loading='lazy';row.append(ref);
+    if(!referenceImages.has(region.reference)){
+     if(referenceImages.size>=32)referenceImages.delete(referenceImages.keys().next().value);
+     referenceImages.set(region.reference,api('reference/'+region.reference+'/thumb').then(r=>imageURL(r.image)).catch(()=>null));
+    }
+    referenceImages.get(region.reference).then(url=>{if(url)ref.src=url;});
+   }
    const go=document.createElement('button');go.textContent=region.label;
    go.onclick=()=>review(region.start,region.end);
    const after=document.createElement('button');after.textContent='After section';after.onclick=()=>review(region.end);
@@ -101,7 +126,8 @@
    };
    const discard=document.createElement('button');discard.textContent='Delete section';
    discard.onclick=()=>{remember();regions=regions.filter(r=>r!==region);applyCuts(cuts.filter((_,i)=>i!==index));};
-   row.append(duration,confirm,remove,after,discard);$('negativeResults').append(row);
+   const before=document.createElement('button');before.textContent='Before section';before.onclick=()=>review(Math.max(0,region.start-1));
+   row.append(duration,confirm,remove,before,after,discard);$('negativeResults').append(row);
   }
   window.cleanerControls();tracks();
  }

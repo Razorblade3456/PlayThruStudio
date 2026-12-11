@@ -148,6 +148,31 @@ def change(db, data):
     return state(db)
 
 
+def template_variants(image,crop,width,height,negative):
+    cv,_=vision()
+    patch=cv.cvtColor(section(image,crop),cv.COLOR_BGR2GRAY)
+    variants=[];sizes=set()
+    for factor in ((1,.9,1.1,.8,1.2) if negative else (.85,1,1.15)):
+        w=round(width/image.shape[1]*patch.shape[1]*factor)
+        h=round(height/image.shape[0]*patch.shape[0]*factor)
+        if min(w,h)>=4 and (w,h) not in sizes:
+            sizes.add((w,h))
+            resized=cv.resize(patch,(w,h),interpolation=cv.INTER_AREA)
+            if resized.std()>=4:variants.append(resized)
+    if not variants:raise ValueError('Crop is too small at the scan resolution.')
+    return variants
+
+
+def match_variants(cv,frame,region,variants):
+    roi=section(frame,region)
+    best=(-1,None)
+    for patch in variants:
+        if any(a>b for a,b in zip(patch.shape,roi.shape)):continue
+        _,score,_,point=cv.minMaxLoc(cv.matchTemplate(roi,patch,cv.TM_CCOEFF_NORMED))
+        if score>best[0]:best=(score,(region,point,patch))
+    return best
+
+
 def prepare(db, gid, width, height, include_negative=False,negative_only=False,metadata=False):
     cv,_ = vision()
     game = db.execute("SELECT settings FROM games WHERE id=?", (gid,)).fetchone()
@@ -158,17 +183,7 @@ def prepare(db, gid, width, height, include_negative=False,negative_only=False,m
         if (negative_only and row['kind']!='negative') or (row['kind']=='negative' and not include_negative):continue
         try:
             image = decode(row['image'])
-            patch = cv.cvtColor(section(image,json.loads(row['crop'])),cv.COLOR_BGR2GRAY)
-            variants = []
-            for factor in (.85,1,1.15):
-                w = round(width/image.shape[1]*patch.shape[1]*factor)
-                h = round(height/image.shape[0]*patch.shape[0]*factor)
-                if min(w,h)>=4:
-                    resized=cv.resize(patch,(w,h),interpolation=cv.INTER_AREA)
-                    if resized.std()>=4:
-                        variants.append(resized)
-            if not variants:
-                raise ValueError("Crop is too small at the scan resolution.")
+            variants=template_variants(image,json.loads(row['crop']),width,height,negative_only)
             item=(row['label'],json.loads(row['region']),variants)
             templates.append((*item,row['id'],row['kind'],row['sensitivity']) if include_negative or metadata else item)
         except (ValueError,cv.error) as exc:
@@ -209,7 +224,7 @@ def highlights(events,duration,opts,count,signal):
     return sorted(groups,key=lambda g:(-len(g['events']),-g['score'],g['start']))[:count]
 
 
-def scan(studio,s,prepared,count,audio,progress,include_presence=False,scopes=None,seconds=None,fps=5,window=None,negative_only=False):
+def scan(studio,s,prepared,count,audio,progress,include_presence=False,scopes=None,seconds=None,fps=5,window=None,negative_only=False,diagnostics=None,skip_nonreference=False):
     cv,np = vision()
     opts,templates,w,h=prepared
     left,right=window or (0,s['duration'])
@@ -220,23 +235,34 @@ def scan(studio,s,prepared,count,audio,progress,include_presence=False,scopes=No
     def frames(pipe):
         import activity
         activity.stage('OpenCV','Matching reference images in successive frames')
-        i=0;last_image=-5
+        import time
+        i=0;last_image=-5;last_diagnostic=-10
         while True:
             raw=studio.exact_read(pipe,w*h)
             if len(raw)!=w*h:
                 break
             frame=np.frombuffer(raw,np.uint8).reshape(h,w)
-            best={}
+            best={};locations={}
             for item in templates:
                 label,rect,variants=item[:3]
                 identity,kind,threshold=item[3:] if len(item)>3 else (label,'positive',None)
-                roi=section(frame,rect)
-                for patch in variants:
-                    if any(a>b for a,b in zip(patch.shape,roi.shape)):
-                        continue
-                    score=cv.minMaxLoc(cv.matchTemplate(roi,patch,cv.TM_CCOEFF_NORMED))[1]
-                    key=(identity,label,kind,threshold or opts['threshold'])
-                    best[key]=max(best.get(key,0),score)
+                score,location=match_variants(cv,frame,rect,variants)
+                if location is None:continue
+                key=(identity,label,kind,threshold or opts['threshold'])
+                if score>best.get(key,-1):
+                    best[key]=score
+                    if diagnostics is not None:locations[key]=location
+            if diagnostics is not None and best:
+                at=min(left+i/fps,right)
+                for key,score in best.items():
+                    if key[0] not in diagnostics or score>diagnostics[key[0]]['score']:
+                        diagnostics[key[0]]=dict(label=key[1],score=score,time=at,threshold=key[3])
+                now=time.monotonic()
+                if now-last_diagnostic>=1.5:
+                    key=max(best,key=best.get)
+                    image=matching_frame(cv,np,frame,locations[key])
+                    activity.emit('OpenCV',f'{key[1]} · {at:.2f}s · {best[key]:.1%} similarity · threshold {key[3]:.0%}','frame',image=image)
+                    last_diagnostic=now
             for key,score in best.items():
                 _,label,kind,threshold=key
                 if score>=threshold and key not in visible:
@@ -258,12 +284,16 @@ def scan(studio,s,prepared,count,audio,progress,include_presence=False,scopes=No
                     if include_presence or kind=='negative':open_events[key]=event
                 elif score<threshold-.06:
                     visible.discard(key)
-                    if key in open_events:open_events.pop(key)['end']=min(left+i/fps,right)
+                    if key in open_events:
+                        closed=open_events.pop(key)
+                        closed['end']=min(left+i/fps,right)
+                        if diagnostics is not None and kind=='negative':
+                            activity.emit('OpenCV',f"{label}: {closed['t']:.2f}s–{closed['end']:.2f}s", 'detail')
             if i%10==0:
                 progress(min(86,2+84*i/fps/(right-left)),f"Scanning {'negative references' if negative_only else 'HUD'} · {len(negatives) if negative_only else len(events)} matches")
             i+=1
         for event in open_events.values():event['end']=min(left+i/fps,right)
-    studio.ff_stream([*(['-ss',str(left),'-t',str(right-left)] if window else []),'-i',str(s['path']),'-map',f"0:{s['video_index']}",'-an','-vf',f'fps={fps},scale={w}:{h}:flags=area,format=gray','-threads','1','-f','rawvideo','pipe:1'],frames)
+    studio.ff_stream([*(['-ss',str(left),'-t',str(right-left)] if window else []),*(['-skip_frame','noref'] if skip_nonreference else []),'-i',str(s['path']),'-map',f"0:{s['video_index']}",'-an','-vf',f'fps={fps}'+(':round=up' if negative_only else '')+f',scale={w}:{h}:flags=area,format=gray','-threads','1','-f','rawvideo','pipe:1'],frames)
     if negative_only:return [e for e in negatives if e.get('end',0)>e['t']]
     merged=[]
     for event in events:
@@ -306,16 +336,40 @@ def scan(studio,s,prepared,count,audio,progress,include_presence=False,scopes=No
 
 
 
+CLEANER_PRESETS={'fast':(384,2,10),'balanced':(480,4,15),'thorough':(720,8,24)}
+
+
+def matching_frame(cv,np,frame,location):
+    rect,(x,y),patch=location
+    h,w=frame.shape
+    x+=round(rect[0]*w);y+=round(rect[1]*h)
+    marked=cv.cvtColor(frame,cv.COLOR_GRAY2BGR)
+    cv.rectangle(marked,(x,y),(x+patch.shape[1],y+patch.shape[0]),(110,160,255),max(1,w//220))
+    marked=cv.resize(marked,(256,max(1,round(h*256/w))))
+    preview=cv.resize(patch,(96,max(1,min(marked.shape[0],round(96*patch.shape[0]/patch.shape[1])))))
+    composite=np.zeros((marked.shape[0],352,3),np.uint8)
+    composite[:,:256]=marked;composite[:preview.shape[0],256:]=cv.cvtColor(preview,cv.COLOR_GRAY2BGR)
+    ok,encoded=cv.imencode('.jpg',composite)
+    return base64.b64encode(encoded).decode() if ok else None
+
+
 def cleaner(studio,source,data,progress):
-    """Sample negatives at 2 fps, then rescan small boundary windows at 10 fps."""
+    """Sample negative references, then refine nearby boundaries only."""
     import hashlib
     import activity
+    import time
+    started=time.monotonic()
     profile=data['profile']
+    preset=data.get('preset','balanced')
+    if preset not in CLEANER_PRESETS:raise ValueError('Choose Fast, Balanced or Thorough.')
+    width,fps,refine=CLEANER_PRESETS[preset]
+    sensitivity=float(data.get('sensitivity',0))
+    if not -.12<=sensitivity<=.12:raise ValueError('Invalid sensitivity adjustment.')
     with database(studio.DATA) as db:
         rows=db.execute("SELECT * FROM refs WHERE game=? AND kind='negative' ORDER BY id",(profile,)).fetchall()
         game=db.execute("SELECT settings FROM games WHERE id=?",(profile,)).fetchone()
         if not rows or not game:raise ValueError('This profile has no Negative References.')
-        digest=hashlib.sha256(json.dumps([str(source['path']),source['revision'],profile,game[0],2]).encode())
+        digest=hashlib.sha256(json.dumps([str(source['path']),source['revision'],profile,game[0],preset,sensitivity,6]).encode())
         for row in rows:
             digest.update(json.dumps([row[k] for k in ('id','label','crop','region','sensitivity')]).encode())
             digest.update(row['image'])
@@ -324,43 +378,87 @@ def cleaner(studio,source,data,progress):
         if data.get('reuse') is not False:
             try:
                 cached=json.loads(path.read_text(encoding='utf8'))
-                if isinstance(cached,list):
-                    activity.emit('OpenCV',f'Reused {len(cached)} unwanted sections from cache','cache')
-                    return dict(negative_regions=cached,cached=True)
+                if isinstance(cached,dict) and isinstance(cached.get('negative_regions'),list):
+                    activity.emit('OpenCV',f"Reused {len(cached['negative_regions'])} unwanted sections from cache",'cache')
+                    return {**cached,'cached':True,'elapsed':time.monotonic()-started}
             except (OSError,ValueError):pass
-        scale=min(1,720/max(source['width'],source['height']))
+        scale=min(1,width/max(source['width'],source['height']))
         w,h=[max(1,round(source[k]*scale)) for k in ('width','height')]
         options,templates=prepare(db,profile,w,h,include_negative=True,negative_only=True)
+    templates=[(*t[:5],max(.5,min(1,(t[5] or options['threshold'])+sensitivity))) for t in templates]
     prepared=(options,templates,w,h)
+    diagnostics={}
     def detect(fps,window,callback,subset=prepared):
-        return scan(studio,source,subset,0,None,callback,fps=fps,window=window,negative_only=True)
-    coarse=detect(2,None,lambda p,msg:progress(p*.85,msg))
+        return scan(studio,source,subset,0,None,callback,fps=fps,window=window,negative_only=True,diagnostics=diagnostics if window is None else None,
+                    skip_nonreference=preset=='fast' and window is None and source.get('codec') in ('h264','hevc'))
+    def coarse_progress(p,msg):
+        elapsed=time.monotonic()-started
+        eta=f' · about {round(elapsed*(86-p)/p)}s left in sampling' if p>=12 and elapsed>=2 else ''
+        progress(p*.85,msg+f' · {elapsed:.1f}s elapsed'+eta)
+    coarse=detect(fps,None,coarse_progress)
     duration=source['duration']
+    refined=[]
     for index,region in enumerate(coarse):
         progress(76+22*index/max(1,len(coarse)),f'Refining boundaries · {index+1}/{len(coarse)}')
         subset=(options,[t for t in templates if t[3]==region['reference']],w,h)
-        for key in ('t','end'):
-            edge=region[key]
-            if edge==0 or edge>=duration:continue
-            ranges=detect(10,(max(0,edge-.7),min(duration,edge+.7)),lambda *_:None,subset)
-            candidates=[item for item in ranges if item['t']<=edge+.5 and item['end']>=edge-.5]
-            if candidates:
-                candidate=min(candidates,key=lambda item:abs(item[key]-edge))
-                new=round(candidate[key],3)
-                if (key=='t' and new<region['end']) or (key=='end' and new>region['t']):region[key]=new
-                region['score']=max(region['score'],candidate['score'])
+        if region['end']-region['t']<=5:
+            lo,hi=max(0,region['t']-.7),min(duration,region['end']+.7)
+            for item in detect(refine,(lo,hi),lambda *_:None,subset):
+                if item['t']<region['end']+.25 and item['end']>region['t']-.25:
+                    refined.append({**region,**item})
+            continue
+        edges=[(key,region[key]) for key in ('t','end') if 0<region[key]<duration]
+        windows=[]
+        for key,edge in edges:
+            lo,hi=max(0,edge-.7),min(duration,edge+.7)
+            if windows and lo<=windows[-1][1]:
+                windows[-1][1]=hi;windows[-1][2].append((key,edge))
+            else:windows.append([lo,hi,[(key,edge)]])
+        for lo,hi,members in windows:
+            ranges=detect(refine,(lo,hi),lambda *_:None,subset)
+            for key,edge in members:
+                candidates=[item for item in ranges if item['t']<=edge+.5 and item['end']>=edge-.5]
+                if candidates:
+                    candidate=min(candidates,key=lambda item:abs(item[key]-edge))
+                    new=round(candidate[key],3)
+                    if (key=='t' and new<region['end']) or (key=='end' and new>region['t']):region[key]=new
+                    region['score']=max(region['score'],candidate['score'])
+        refined.append(region)
     merged=[]
-    for region in sorted(coarse,key=lambda e:e['t']):
+    for region in sorted(refined,key=lambda e:e['t']):
         prior=next((e for e in reversed(merged) if e['label']==region['label'] and e['end']+.1>=region['t']),None)
         if prior:
             prior['end']=max(prior['end'],region['end'])
             prior['score']=max(prior['score'],region['score'])
         else:merged.append(region)
+    result=dict(negative_regions=merged,diagnostics=sorted(diagnostics.values(),key=lambda x:-x['score'])[:10],
+                cached=False,elapsed=time.monotonic()-started)
     folder.mkdir(parents=True,exist_ok=True)
     temp=path.with_suffix('.partial')
     try:
-        temp.write_text(json.dumps(merged),encoding='utf8');temp.replace(path)
+        temp.write_text(json.dumps(result),encoding='utf8');temp.replace(path)
     finally:temp.unlink(missing_ok=True)
     for stale in sorted(folder.glob('*.json'),key=lambda p:p.stat().st_mtime,reverse=True)[32:]:
         stale.unlink(missing_ok=True)
-    return dict(negative_regions=merged,cached=False)
+    return result
+
+
+def test_reference(studio,source,data):
+    cv,np=vision()
+    timestamp=float(data['time'])
+    if not 0<=timestamp<source['duration']:raise ValueError('Seek to a frame inside the recording.')
+    preset=data.get('preset','balanced')
+    width=CLEANER_PRESETS.get(preset,CLEANER_PRESETS['balanced'])[0]
+    scale=min(1,width/max(source['width'],source['height']))
+    w,h=[max(1,round(source[k]*scale)) for k in ('width','height')]
+    crop,roi=rectangle(data['crop']),rectangle(data['region'])
+    image=decode(base64.b64decode(data['image'],validate=True))
+    variants=template_variants(image,crop,w,h,True)
+    output=studio.run_cmd([studio.tool('ffmpeg'),'-v','error','-ss',str(timestamp),'-i',str(source['path']),
+        '-map',f"0:{source['video_index']}",'-frames:v','1','-an','-vf',f'scale={w}:{h}:flags=area,format=gray',
+        '-threads','1','-f','rawvideo','pipe:1'],capture_output=True,timeout=15,check=True).stdout
+    if len(output)!=w*h:raise ValueError('Could not decode the selected recording frame.')
+    frame=np.frombuffer(output,np.uint8).reshape(h,w)
+    score,location=match_variants(cv,frame,roi,variants)
+    if location is None:raise ValueError('The reference crop does not fit inside its scan region.')
+    return dict(score=score,time=timestamp,image=matching_frame(cv,np,frame,location))

@@ -565,10 +565,14 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host() or self.headers.get('X-Studio-Token')!=TOKEN: return self.send_error(403)
         try:
             n=int(self.headers.get('Content-Length',0))
-            if n<0 or n>(17*1024**2 if self.path in ('/api/library','/api/mascot','/api/mascot-library','/api/editor-projects','/api/sound-library') else 1024**2 if self.path=='/api/subtitles/save' else 65536): raise ValueError('Request too large.')
+            if n<0 or n>(17*1024**2 if self.path in ('/api/library','/api/mascot','/api/mascot-library','/api/reference-test','/api/editor-projects','/api/sound-library') else 1024**2 if self.path=='/api/subtitles/save' else 65536): raise ValueError('Request too large.')
             data=json.loads(self.rfile.read(n) or b'{}'); path=urlparse(self.path).path
             if path=='/api/library':
                 with references.database(DATA) as db: result=references.change(db,data)
+            elif path=='/api/reference-test':
+                if not BUSY.acquire(blocking=False):raise ValueError('Wait for the current job to finish.')
+                try:result=references.test_reference(sys.modules[__name__],source_for(data.get('source')),data)
+                finally:BUSY.release()
             elif path=='/api/subtitles/style':result=subtitles.preferred_style(DATA,data['style'])
             elif path in ('/api/subtitles/load','/api/subtitles/save','/api/subtitles/frame','/api/subtitles/audio'):
                 s=source_for(data.get('source'))

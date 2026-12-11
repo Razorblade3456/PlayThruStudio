@@ -122,6 +122,7 @@ $('saveSettings').onclick=()=>run(async()=>{
 async function editImage(raw,ref,filename='') {
   const img=new Image(); img.src=imageURL(raw); await img.decode();
   editing={raw,img,id:ref?.id,crop:ref?.crop.slice()||fullRect(),region:ref?.region.slice()||fullRect()};
+  $('refTestScore').textContent='';$('refTestImage').hidden=true;$('testRef').disabled=!source;
   $('eventLabel').value=ref?.label||'';$('refKind').value=ref?.kind||'positive';$('refSensitivity').value=ref?.sensitivity??'';
   $('editingFile').textContent=filename||ref.label;
   $('rectTool').value='crop'; $('refEditor').hidden=false;
@@ -138,6 +139,20 @@ async function nextFile() {
 }
 $('files').onchange=()=>run(async()=>{const files=Array.from($('files').files);closeEditor();queue=files;await nextFile();});
 $('cancelRef').onclick=closeEditor;
+$('testRef').onclick=async()=>{
+  if(!source||!editing||busy)return;
+  const current=editing,button=$('testRef');button.disabled=true;
+  try{
+    await window.finishTimelineSampling?.();
+    const r=await api('reference-test',{source:source.id,time:Math.max(0,Math.min(source.duration-.01,absoluteClock())),
+      image:current.raw,crop:current.crop,region:current.region,preset:$('cleanerPreset').value});
+    if(editing===current){
+      $('refTestScore').textContent=Math.round(r.score*1000)/10+'% at '+fmt(r.time,true);
+      if(r.image){$('refTestImage').src='data:image/jpeg;base64,'+r.image;$('refTestImage').hidden=false;}
+    }
+  }catch(e){$('refTestScore').textContent=e.message;}
+  finally{button.disabled=!source||!editing;}
+};
 $('saveRef').onclick=()=>run(async()=>{
   const {raw,id,crop,region}=editing;
   await mutate({action:'saveRef',id,crop,region,kind:$('refKind').value,sensitivity:$('refSensitivity').value,label:$('eventLabel').value,...(!id&&{image:raw})});
