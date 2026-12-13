@@ -34,7 +34,6 @@ function cinemaControls(){
   $('cinemaSave').disabled=blocked||!reviewDirty;
   $('cinemaCombine').disabled=blocked||reviewDirty||!cinematicRows.some(r=>r.approved);
   $('cinemaRows').inert=blocked;
-  $('captureFrame').disabled=busy||$('video').hidden||$('video').readyState<2;
   if(reviewDirty&&$('footage').value!=='entire')$('scan').disabled=true;
 }
 
@@ -116,20 +115,6 @@ function changeFootage(){
   if(reviewDirty&&$('footage').value!=='entire')notice('Save your cinematic review to use this highlight source.');
 }
 $('footage').onchange=changeFootage;
-$('video').addEventListener('loadeddata',cinemaControls);
-$('captureFrame').onclick=()=>{
-  const video=$('video'),canvas=document.createElement('canvas');
-  canvas.width=video.videoWidth;canvas.height=video.videoHeight;
-  canvas.getContext('2d').drawImage(video,0,0);
-  canvas.toBlob(blob=>{
-    if(!blob)return;
-    const url=URL.createObjectURL(blob),link=document.createElement('a');
-    link.href=url;link.download=(source?.name||'PlayThru').replace(/\.[^.]+$/,'')+'-frame.png';
-    link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-  },'image/png');
-};
-
-
 function updateCinemaVisibility(){
   const show=$('showCinematics').checked;
   $('cinemaPanel').hidden=$('footageField').hidden=$('cinemaTimeline').hidden=!show;

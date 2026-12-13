@@ -3,11 +3,11 @@ const editVideo=$('video'),editPlayer=$('player');
 let sound=null,soundCtx=null,tone=null;
 const recentMedia=new Map();let bakedStart=0;
 let direct=false,original=false,revisionKey='',past=[],future=[],saved='',writeTimer,restoring=false,zoom=1,bookmarks=[],savedEdits={},windowTicket=0;
-let highlight=false,liveProxy=false,mediaVersion=0,proxyEnd=0;
+let highlight=false,liveProxy=false,mediaVersion=0,proxyEnd=0,pendingMediaTime=null;
 const samples=new Map();let visibleSample=null;
-$('editTransport').innerHTML='<label>Clip preview quality<select id="editQuality"><option value="native">Original</option><option>360</option><option selected>480</option><option>720</option></select></label><label>Speed<select id="editSpeed"><option>0.5</option><option selected>1</option><option>1.5</option><option>2</option></select></label><button id="editOriginal" class="secondary">Show original</button><button id="editFull" class="secondary">Fullscreen</button><button id="editPrev" title="Previous frame (,)">−1 frame</button><button id="editNext" title="Next frame (.)">+1 frame</button>';
+$('editTransport').innerHTML='<label>Clip preview quality<select id="editQuality"><option value="native">Original</option><option>360</option><option selected>480</option><option>720</option></select></label><label>Speed<select id="editSpeed"><option>0.5</option><option selected>1</option><option>1.5</option><option>2</option></select></label><button id="editFull" class="secondary">Fullscreen</button><button id="editPrev" title="Previous frame (,)">−1 frame</button><button id="editNext" title="Next frame (.)">+1 frame</button>';
 $('editTools').innerHTML='<div class="cinema-tools"><button id="editUndo">Undo</button><button id="editRedo">Redo</button><button id="editSplit">Split at playhead</button><button id="editIn">Set in</button><button id="editOut">Set out</button><button id="editBack">Previous highlight</button><button id="editForward">Next highlight</button></div><label>Timeline zoom<input type="range" id="editZoom" min="1" max="128" step=".05" value="1"></label><label><input type="checkbox" id="editSnap" checked> Snap to nearby clip boundaries</label><div id="editTracksView"></div><button id="editSample">Sample visible footage</button><details id="audioSettings"><summary>Audio and Sound Effects</summary><div class="cinema-tools"><label>Sound effect<select id="editSound"><option>Chime</option><option>Tap</option></select></label><button id="editSoundSet">Place at playhead</button><button id="editSoundClear">Clear sound</button></div><label>Audio volume<input type="range" id="editVolume" min="0" max="1" step=".01" value="1"></label></details><label>Picture zoom<input type="range" id="editPictureZoom" min="1" max="2" step=".05" value="1"></label><details><summary>Panel widths</summary><label>Library width<input id="editWidth" type="range" min="18" max="38" value="24"></label><label>Properties width<input id="editInspector" type="range" min="17" max="30" value="22"></label></details><details id="projectSettings"><summary>Project Settings</summary><div class="cinema-tools"><select aria-label="Saved projects" id="editProjects"></select><button id="editOpen">Reopen project</button><button id="editSave">Save named project</button><button id="editPreset">Save view preset</button><select id="editPresets" aria-label="View presets"></select><button id="editApply">Apply view preset</button></div><p class="hint" id="editStatus"></p></details>';
-$('editTransport').insertAdjacentHTML('afterbegin','<span id="playScope" class="chip">Full recording</span><button id="returnFull" hidden>Full recording</button><button id="skipBack" title="Back 5 seconds (←)" aria-label="Back 5 seconds">−5 s</button><button id="playToggle" title="Play or pause (Space)" aria-label="Play">▶</button><button id="skipAhead" title="Forward 5 seconds (→)" aria-label="Forward 5 seconds">+5 s</button>');
+$('editTransport').insertAdjacentHTML('afterbegin','<span id="playScope" class="chip">Full recording</span><button id="skipBack" title="Back 5 seconds (←)" aria-label="Back 5 seconds">−5 s</button><button id="playToggle" title="Play or pause (Space)" aria-label="Play">▶</button><button id="skipAhead" title="Forward 5 seconds (→)" aria-label="Forward 5 seconds">+5 s</button>');
 function scope(on){
  highlight=on;
  $('playScope').textContent=on?'Highlight preview':'Full recording';
@@ -17,13 +17,16 @@ function bounds(){if(!highlight||!valid())return [0,source?.duration||0];const s
 function bounded(t){const [a,b]=bounds();return Math.max(a,Math.min(b,t));}
 function relativeClock(){return Math.max(0,absoluteClock()-settings().start);}
 function absoluteClock(){return direct?editVideo.currentTime:bakedStart+editVideo.currentTime;}
+function timelineClock(){return pendingMediaTime??absoluteClock();}
 function seekAbsolute(t){if(!source||!editVideo.readyState)return;window.cancelRevealHold?.();t=bounded(t);editVideo.currentTime=direct?t:Math.max(0,Math.min(editVideo.duration,t-bakedStart));}
 function restoreMedia(t,playing){
  const version=++mediaVersion;
- function restore(){if(version!==mediaVersion)return;seekAbsolute(t);editVideo.playbackRate=+$('editSpeed').value;geometry();if(playing)editVideo.play().catch(()=>{});}
+ pendingMediaTime=bounded(t);
+ function restore(){if(version!==mediaVersion)return;pendingMediaTime=null;seekAbsolute(t);editVideo.playbackRate=+$('editSpeed').value;geometry();if(playing)editVideo.play().catch(()=>{});}
  if(editVideo.readyState)restore();else editVideo.addEventListener('loadedmetadata',restore,{once:true});
+ frameCaptureControls();
 }
-function editorBaked(){scope(true);bakedStart=settings().start;proxyEnd=settings().end;direct=false;liveProxy=false;original=false;editVideo.style.cssText='';editPlayer.style.aspectRatio='';$('editOriginal').textContent='Show original';}
+function editorBaked(s){scope(true);++mediaVersion;pendingMediaTime=null;bakedStart=s.start;proxyEnd=s.end;direct=false;liveProxy=false;original=false;editVideo.style.cssText='';editPlayer.style.aspectRatio='';$('editOriginal').textContent='◉ Show Original';}
 function geometry(){if((!direct&&!liveProxy)||!source)return;const s=settings(),ratio=original?source.width/source.height:layout==='vertical'?9/16:16/9;
  const h=Math.min(editPlayer.clientHeight,editPlayer.clientWidth/ratio);editVideo.style.width=h*ratio+'px';editVideo.style.height=h+'px';editVideo.style.objectFit=original?'contain':s.framing==='crop'?'cover':'contain';
  editVideo.style.transformOrigin='';const z=original?1:s.picture_zoom;editVideo.style.transform='scale('+z+')';editVideo.style.clipPath='inset('+((1-1/z)*50)+'%)';editVideo.volume=original?1:s.volume;editVideo.muted=s.audio==='none';window.paintReveal?.();window.paintBlur?.();}
@@ -32,7 +35,7 @@ function nativePlayback(t,playing=!editVideo.paused,trimPreview=false){
  if(!trimPreview&&highlight&&!original&&source.audio.length&&settings().audio!=='none'&&Number(settings().audio)!==source.audio[0].index){$('editQuality').value='480';proxy(t,playing);return;}
  direct=true;liveProxy=false;const url='/media/'+source.id;
  if(editVideo.getAttribute('src')!==url)editVideo.src=url;
- restoreMedia(t,playing);editVideo.hidden=false;$('placeholder').hidden=true;lastPreview=JSON.stringify(settings());markSubtitlePreview(settings());geometry();if(!trimPreview)refresh();
+ editVideo.hidden=false;restoreMedia(t,playing);$('placeholder').hidden=true;lastPreview=JSON.stringify(settings());markSubtitlePreview(settings());geometry();if(!trimPreview)refresh();
 }
 $('returnFull').onclick=()=>{if(busy)return;const t=absoluteClock();scope(false);nativePlayback(t);};
 function playToggle(){if(!source||window.toggleRevealHold?.())return;if(!editVideo.paused){editVideo.pause();return;}if(absoluteClock()>=bounds()[1]-.015)seekAbsolute(bounds()[0]);editVideo.play().catch(()=>{});}
@@ -82,8 +85,42 @@ async function openHighlight(){
  }catch{}
 }
 $('preview').onclick=()=>proxy();
+let frameSaving=false;
+function frameCaptureControls(){
+ const available=source&&!editVideo.hidden;
+ const baked=available&&!direct&&!liveProxy;
+ $('editOriginal').disabled=!available;
+ $('captureFrame').disabled=!available||frameSaving;
+ $('captureEditedFrame').hidden=!baked;
+ $('captureEditedFrame').disabled=frameSaving||editVideo.readyState<2;
+}
+function frameFeedback(message,error=false){
+ $('frameFeedback').hidden=false;
+ $('frameStatus').textContent=message;
+ $('frameStatus').classList.toggle('error',error);
+}
+async function captureFrame(edited=false){
+ const button=$(edited?'captureEditedFrame':'captureFrame');
+ if(button.disabled)return;
+ const previewTime=editVideo.currentTime;
+ const time=pendingMediaTime??absoluteClock();
+ const media=editVideo.getAttribute('src')?.split('/').pop();
+ frameSaving=true;frameCaptureControls();frameFeedback('Saving frame…');
+ try{
+  const result=await api('save-frame',{source:source.id,time,...(edited?{edited,media,preview_time:previewTime}:{})});
+  frameFeedback('Saved '+result.name);$('frameFolder').hidden=false;
+ }catch(error){frameFeedback('Could not save frame. '+error.message,true);}
+ finally{frameSaving=false;frameCaptureControls();}
+}
+$('captureFrame').onclick=()=>captureFrame();
+$('captureEditedFrame').onclick=()=>captureFrame(true);
+$('frameFolder').onclick=async()=>{
+ try{await api('open-folder',{screenshots:true});}
+ catch(error){frameFeedback('Could not open screenshots folder. '+error.message,true);}
+};
+for(const event of ['emptied','loadeddata'])editVideo.addEventListener(event,frameCaptureControls);
 $('editQuality').onchange=()=>proxy();
-$('editOriginal').onclick=()=>{original=!original;if(!direct&&!liveProxy)nativePlayback(absoluteClock());else geometry();$('editOriginal').textContent=original?'Show edited':'Show original';markSubtitlePreview(settings());};
+$('editOriginal').onclick=()=>{original=!original;if(!direct&&!liveProxy)nativePlayback(absoluteClock());else geometry();$('editOriginal').textContent=original?'◉ Show Edited':'◉ Show Original';markSubtitlePreview(settings());};
 editVideo.addEventListener('error',()=>{if(direct&&source&&valid()&&!busy){$('editQuality').value='480';proxy();}});
 $('editSpeed').onchange=()=>editVideo.playbackRate=+$('editSpeed').value;
 $('editFull').onclick=()=>document.fullscreenElement?document.exitFullscreen():editPlayer.requestFullscreen();
@@ -150,7 +187,7 @@ function bindScrub(bar,range,snap){
  };
 }
 bindScrub($('timeline'),()=>[0,source.duration],false);
-function tracks(){if(window.clipBlockDragging?.()||!source)return;visibleSpan=source.duration/zoom;visibleStart=Math.max(0,Math.min(settings().start-visibleSpan/4,source.duration-visibleSpan));visibleStart=window.timelineOrigin?.(visibleStart,visibleSpan)??visibleStart;window.drawPreviewTimeline?.(visibleStart,visibleSpan);if(!$('editTracks').open)return;trackView.replaceChildren();
+function tracks(){if(window.clipBlockDragging?.()||window.cleanerBoundaryDragging?.()||!source)return;visibleSpan=source.duration/zoom;visibleStart=Math.max(0,Math.min(settings().start-visibleSpan/4,source.duration-visibleSpan));visibleStart=window.timelineOrigin?.(visibleStart,visibleSpan)??visibleStart;window.drawPreviewTimeline?.(visibleStart,visibleSpan);if(!$('editTracks').open)return;trackView.replaceChildren();
  const s=settings(),captions=typeof subtitleDoc==='object'?subtitleDoc?.words||[]:[],cues=window.mascotEdit?.active()?window.mascotEdit.get().events:[];
  const lanes=[['Video',[...candidates,...bookmarks,{start:s.start,end:s.end}]],['Effects',[{start:s.start,end:s.end,title:layout+' · '+s.framing},...(s.reveal?[{start:s.start+s.reveal.time,end:Math.min(s.end,s.start+s.reveal.time+s.reveal.duration),title:s.reveal.freeze?'Reveal · freeze '+s.reveal.freeze_duration+' s':'Reveal'}]:[])]],['Subtitles',captions.map(w=>({start:s.start+w.start,end:s.start+w.end,title:w.text}))],['Mascot',cues.map((c,i)=>({start:s.start+c.t,end:s.start+c.t+1,i}))],['Audio',[]],['Sound FX',[...(sound?[{start:s.start+sound.time,end:s.start+sound.time+.18,title:sound.type}]:[]),...s.sounds.map(c=>({start:s.start+c.time,end:s.start+c.time+.3,title:c.name}))]]];
  for(const [label,items] of lanes){const line=document.createElement('div'),name=document.createElement('span'),bar=document.createElement('div');line.className='edit-lane';name.textContent=label;line.append(name,bar);trackView.append(line);
@@ -159,7 +196,7 @@ function tracks(){if(window.clipBlockDragging?.()||!source)return;visibleSpan=so
  for(const item of items){const l=Math.max(0,(item.start-visibleStart)/visibleSpan),r=Math.min(1,(item.end-visibleStart)/visibleSpan);if(r<=l)continue;const mark=document.createElement('i');mark.style.left=l*100+'%';mark.style.width=(r-l)*100+'%';mark.title=item.title||fmt(item.start);bar.append(mark);
  if(label==='Mascot')mark.onpointerdown=e=>{e.stopPropagation();mark.setPointerCapture(e.pointerId);mark.onpointerup=v=>{window.mascotEdit.move(item.i,Math.max(0,Math.min(s.end-s.start,time(v)-s.start)));checkpoint();tracks();};};}
  } if(visibleSample)drawWindowSample(visibleSample); }
-$('editTracks').ontoggle=tracks;$('editZoom').oninput=()=>{zoom=+$('editZoom').value;tracks();};
+$('editTracks').ontoggle=tracks;$('editZoom').oninput=()=>{zoom=+$('editZoom').value;window.centerTimeline?.(timelineClock());};
 function drawWindowSample({at,d}){
  const lanes=trackView.querySelectorAll('.edit-lane>div');
  if(!lanes.length||at<visibleStart||at>visibleStart+visibleSpan)return;
@@ -191,7 +228,7 @@ document.addEventListener('click',e=>{
 });
 for(const id of ['start','end'])$(id).addEventListener('change',syncRange);
 $('editVolume').oninput=()=>editVideo.volume=+$('editVolume').value;
-document.addEventListener('keydown',e=>{if(!source||busy||e.target.closest('input,select,textarea,dialog,[contenteditable]'))return;if(e.code==='Space'&&!e.target.closest('a')){e.preventDefault();playToggle();}if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();seekAbsolute(absoluteClock()+(e.key==='ArrowLeft'?-5:5));}if(e.key===',')step(-1);if(e.key==='.')step(1);if(e.ctrlKey&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?$('editRedo').click():$('editUndo').click();}});
+document.addEventListener('keydown',e=>{if(!source||busy||e.target.closest('input,select,textarea,dialog,[contenteditable]'))return;if(e.code==='Space'&&!e.target.closest('a,.preview-actions button,#frameFolder')){e.preventDefault();playToggle();}if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();seekAbsolute(absoluteClock()+(e.key==='ArrowLeft'?-5:5));}if(e.key===',')step(-1);if(e.key==='.')step(1);if(e.ctrlKey&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?$('editRedo').click():$('editUndo').click();}});
 new ResizeObserver(geometry).observe(editPlayer);
 window.editorOriginal=()=>original;
 

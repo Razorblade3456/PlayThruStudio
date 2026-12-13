@@ -1,17 +1,19 @@
 'use strict';
 const monitor=$('activityMonitor'), monitorLog=$('activityLog'), monitorHighlights=$('activityHighlights');
-let monitorJob=null,monitorCursor=0,monitorPolling=false,monitorFinished=false,monitorTimer=null,resourceTimer=null;
+let monitorJob=null,monitorCursor=0,monitorPolling=false,monitorFinished=false,monitorTimer=null,resourceTimer=null,monitorCleaner=false;
 const monitorClock=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit',second:'2-digit'});
 const activitySize=value=>value==null?'—':(value/1073741824).toFixed(1)+' GiB';
 
-function followActivity(id){
+function followActivity(id,kind){
   monitorJob=id;
+  monitorCleaner=kind==='cleaner';
   monitorCursor=0;
   monitorFinished=false;
   for(const key of ['activityLog','activityHighlights','activityImages','activityPrompt','activityResponse'])$(key).replaceChildren();
   $('activitySummary').textContent=$('activityTask').textContent='Starting';
   $('activityShots').hidden=true;
   $('activitySearch').hidden=true;
+  $('activityExport').hidden=true;
   $('activityRegions').hidden=true;
   $('activityCache').textContent='0';
   $('activityTool').textContent='Python';
@@ -46,6 +48,9 @@ function updateActivity(data){
   }
   const remaining=data.status!=='running'?'':data.remaining==null?' · estimating remaining time':' · about '+fmt(data.remaining)+' remaining';
   $('activityTiming').textContent=fmt(data.elapsed)+' elapsed'+remaining;
+  const cleanerExport=data.cleaner_export;
+  $('activityExport').hidden=!cleanerExport;
+  if(cleanerExport)$('activityExport').textContent=cleanerExport.method+' · '+cleanerExport.path;
   const logBottom=monitorLog.scrollHeight-monitorLog.clientHeight-monitorLog.scrollTop<28;
   for(const e of data.events){
     if(e.kind==='highlight')addActivityRow(monitorHighlights,e);
@@ -67,7 +72,15 @@ function updateActivity(data){
     img.alt='Frame examined by the active tool';
     img.title=monitorClock.format(new Date(item.time*1000));
     img.src='data:image/'+(item.image.startsWith('iVBOR')?'png':'jpeg')+';base64,'+item.image;
-    gallery.append(img);
+    const examined=item.cleaner_frame;
+    if(examined){
+      const button=document.createElement('button');
+      button.className='secondary';
+      button.title='Inspect examined frame at '+fmt(examined.time,true);
+      button.setAttribute('aria-label',button.title);
+      button.onclick=()=>window.inspectCleanerFrame?.(examined,img.src);
+      button.append(img);gallery.append(button);
+    }else gallery.append(img);
     while(gallery.childElementCount>3)gallery.firstElementChild.remove();
   }
 }
@@ -82,7 +95,7 @@ async function pollActivity(){
     updateActivity(data);
     monitorFinished=data.status!=='running';
   }catch(e){
-    if(monitorJob===id)$('activitySummary').textContent=e.message;
+    if(monitorJob===id)$('activitySummary').textContent=monitorCleaner?'Cleaner activity connection interrupted. Reconnecting…':e.message;
   }finally{monitorPolling=false;}
 }
 async function pollActivityResources(){

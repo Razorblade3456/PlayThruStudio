@@ -15,6 +15,13 @@
  const cache=new Map();
  const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
  window.timelineOrigin=(fallback,span)=>clamp(pan??fallback,0,Math.max(0,source.duration-span));
+ window.centerTimeline=(at,section=at)=>{
+  if(!source)return;
+  const span=source.duration/zoom;
+  let origin=at-span/2;
+  if(section>=origin+span)origin=Math.max(at-span/2,section-span*.95);
+  pan=clamp(origin,0,source.duration-span);tracks();
+ };
  window.finishTimelineSampling=()=>{clearTimeout(timer);request++;return pending?.catch(()=>{});};
  window.clipBlockDragging=()=>dragging;
  document.addEventListener('recordingchange',()=>{thumbnail=null;request++;pan=null;cache.clear();});
@@ -59,7 +66,7 @@
  }
  function updateHead(){
   if(!range||!source)return;
-  const t=absoluteClock(),fraction=(t-range.origin)/range.span;
+  const t=timelineClock(),fraction=(t-range.origin)/range.span;
   playhead.hidden=fraction<0||fraction>1;
   playhead.style.left=clamp(fraction,0,1)*100+'%';playhead.title=fmt(t,true);
  }

@@ -45,6 +45,9 @@ class Monitor:
         self.progress=0
         self.status='running'
         self.lock=threading.Lock()
+        self.cleaner_eta=None
+        self.is_cleaner=False
+        self.cleaner_export=None
 
     def add(self,event):
         with self.lock:
@@ -53,6 +56,13 @@ class Monitor:
             item={**event,'message':message,
                   'sequence':self.counter+1,'time':time.time()}
             self.counter+=1
+            if item['kind']=='cleaner_eta':
+                self.is_cleaner=True
+                self.cleaner_eta=item['remaining']
+                return
+            if item['kind']=='cleaner_export':
+                self.cleaner_export={key:item[key] for key in ('method','path')}
+                return
             if item['kind']=='stage':self.tool=item['tool']
             if item['kind']=='cache':self.hits+=1
             if item['kind']=='search_counts':
@@ -63,7 +73,9 @@ class Monitor:
                 return
             image=item.pop('image',None)
             if isinstance(image,str) and len(image)<=MAX_IMAGE_SIZE:
-                self.images.append((self.counter,item['time'],image))
+                image_item=dict(sequence=self.counter,time=item['time'],image=image)
+                if 'cleaner_frame' in item:image_item['cleaner_frame']=item.pop('cleaner_frame')
+                self.images.append(image_item)
             elif image:
                 item['message']+=' · preview omitted at the size limit'
             self.events.append(item)
@@ -86,11 +98,15 @@ class Monitor:
     def snapshot(self,after):
         with self.lock:
             elapsed=(self.finished or time.monotonic())-self.started
-            remaining=elapsed*(100-self.progress)/self.progress if self.status=='running' and elapsed>=3 and 5<=self.progress<100 else None
+            remaining=None
+            if self.status=='running':
+                if self.is_cleaner:remaining=self.cleaner_eta
+                elif elapsed>=3 and 5<=self.progress<100:remaining=elapsed*(100-self.progress)/self.progress
             return dict(events=[e for e in self.events if e['sequence']>after],cursor=self.counter,
-                        images=[dict(sequence=i,time=at,image=data) for i,at,data in self.images if i>after],
+                        images=[item for item in self.images if item['sequence']>after],
                         cache_hits=self.hits,search=self.search,regions=self.regions,tool=self.tool,task=self.task,progress=self.progress,status=self.status,
-                        elapsed=round(elapsed,1),remaining=round(remaining,1) if remaining is not None else None)
+                        elapsed=round(elapsed,1),remaining=round(remaining,1) if remaining is not None else None,
+                        cleaner_export=self.cleaner_export)
 
 
 def begin(job):

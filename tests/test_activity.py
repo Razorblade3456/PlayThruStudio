@@ -33,3 +33,15 @@ class ActivityTests(unittest.TestCase):
         self.assertEqual(monitor.snapshot(0)['images'],[])
         self.assertNotIn('image',monitor.snapshot(0)['events'][0])
 
+    def test_cleaner_frame_keeps_its_assessment_when_log_rolls_over(self):
+        monitor=activity.Monitor()
+        frame=dict(time=171,matches=[dict(label='Loading ring',state='accepted',score=.23,threshold=.86)])
+        with activity.capture(monitor.add):
+            activity.emit('OpenCV','Examined frame','frame',image='example',cleaner_frame=frame)
+            for _ in range(activity.MAX_EVENTS):
+                activity.emit('OpenCV','More scan activity')
+            activity.emit('OpenCV','Sampling estimate','cleaner_eta',remaining=30)
+        status=monitor.snapshot(0)
+        self.assertEqual(status['images'][0]['cleaner_frame'],frame)
+        self.assertEqual(status['remaining'],30)
+

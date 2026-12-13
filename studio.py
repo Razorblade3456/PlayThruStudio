@@ -3,6 +3,7 @@ from __future__ import annotations
 import activity
 import editor
 import cinematics
+import cleaner_export
 import subtitles
 import ai_local
 import ai_worker
@@ -16,10 +17,14 @@ ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('PLAYTHRU_DATA', str(Path.home() / 'PlayThruStudio')))
 CACHE = DATA / 'cache'
 EXPORTS = DATA / 'exports'
+SCREENSHOTS = EXPORTS / 'screenshots'
 TOKEN = secrets.token_hex(24)
 LOCK = threading.RLock()
 JOBS = {}
 CANCEL_AI = {}
+CLEANER_JOBS = collections.OrderedDict()
+CANCEL_CLEANER = {}
+CLEANER_TEST_LOCK = threading.Lock()
 AI_JOB_HISTORY = collections.deque()
 AI_REQUESTS = {}
 SOURCES = {}
@@ -88,6 +93,67 @@ def source_for(sid):
     return s
 
 
+def save_frame(s, data):
+    try:
+        timestamp = float(data['time'])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError('Choose a recording timestamp before saving a frame.') from None
+    if not math.isfinite(timestamp) or not 0 <= timestamp <= s['duration'] + .001:
+        raise ValueError('The selected timestamp is outside the recording.')
+
+    path, stream = s['path'], s['video_index']
+    seek = min(timestamp, max(0, s['duration'] - .000001))
+    if data.get('edited') is True:
+        media = data.get('media')
+        with LOCK:
+            path = MEDIA.get(media)
+        if path is None or path.parent != CACHE or path.name != f'preview_{media}.mp4':
+            raise ValueError('The edited preview is no longer available.')
+        preview = probe(path)
+        stream = preview['video_index']
+        seek = float(data['preview_time'])
+        if not math.isfinite(seek) or not 0 <= seek <= preview['duration'] + .001:
+            raise ValueError('The selected timestamp is outside the edited preview.')
+        seek = min(seek, max(0, preview['duration'] - .000001))
+
+    name = re.sub(r'[^\w. -]+', '_', Path(s['name']).stem).strip(' .')[:80] or 'recording'
+    seconds, millis = divmod(round(timestamp * 1000), 1000)
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    stamp = f'{hours:02d}-{minutes:02d}-{seconds:02d}.{millis:03d}'
+    suffix = '-edited' if data.get('edited') is True else ''
+    final = SCREENSHOTS / f'{name}_{stamp}{suffix}_{uuid.uuid4().hex}.png'
+    SCREENSHOTS.mkdir(parents=True, exist_ok=True)
+    temporary = final.with_suffix('.partial')
+    # Keep the pre-roll and round PTS up so the output at zero is the
+    # source frame covering the requested time, including between VFR frames.
+    # Extend EOF so the last frame is still available at the end of playback.
+    filters = (f'settb=AVTB,setpts=PTS-{round(seek * 1_000_000)},'
+               'tpad=stop_mode=clone:stop_duration=1,fps=1:start_time=0:round=up:eof_action=pass')
+    args = [tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error',
+            '-copyts', '-start_at_zero',
+            '-ss', f'{seek:.6f}', '-noaccurate_seek', '-i', str(path),
+            '-map', f'0:{stream}', '-an', '-sn', '-dn',
+            '-vf', filters,
+            '-frames:v', '1', '-c:v', 'png', '-compression_level', '3',
+            '-f', 'image2', '-update', '1', str(temporary)]
+    try:
+        with child(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:
+            try:
+                _, error = process.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                raise ValueError('FFmpeg timed out while extracting the selected frame.') from None
+        if process.returncode:
+            detail = error.decode('utf-8', errors='replace').strip()
+            raise ValueError('FFmpeg could not extract the selected frame. ' + detail[-500:])
+        if not temporary.is_file() or not temporary.stat().st_size:
+            raise ValueError('No video frame was found at the selected timestamp.')
+        temporary.replace(final)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return {'name': final.name}
+
+
 def audio_for(s, value):
     if value is None or value == '': return s['audio'][0]['index'] if s['audio'] else None
     if value == 'none': return None
@@ -123,6 +189,7 @@ def stop_jobs():
     STOPPING.set()
     with LOCK:
         for flag in CANCEL_AI.values():flag.set()
+        for flag in CANCEL_CLEANER.values():flag.set()
         for process in CHILDREN:
             if process.poll() is None:process.terminate()
         current=ACTIVE_JOB
@@ -268,17 +335,21 @@ def rank_scoped(choices,count,scores):
                 low_signal=not clips or clips[0]['score']<10)
 
 
-def encode(args,path,on_time=lambda t:None,cwd=None):
-    command=[tool('ffmpeg'),'-hide_banner','-nostdin','-v','error','-y',*args,'-progress','pipe:1','-nostats',str(path.resolve())]
+def encode(args,path,on_time=lambda t:None,cwd=None,check_timestamps=False):
+    command=[tool('ffmpeg'),'-hide_banner','-nostdin','-v','warning' if check_timestamps else 'error','-y',*args,'-progress','pipe:1','-nostats',str(path.resolve())]
     with tempfile.TemporaryFile() as err, child(command,cwd=cwd,stdout=subprocess.PIPE,stderr=err,
                                               text=True,encoding='utf-8',errors='replace') as p, p.stdout:
         for line in p.stdout:
             if line.startswith('out_time_us='):
                 try:on_time(float(line.split('=',1)[1])/1e6)
                 except ValueError:pass
-        if p.wait():
+        returncode=p.wait()
+        if returncode or check_timestamps:
             err.seek(0)
-            raise ValueError('Video export failed: '+err.read().decode('utf-8','replace')[-1200:])
+            message=err.read().decode('utf-8','replace')
+            if returncode:raise ValueError('Video export failed: '+message[-1200:])
+            if warning:=re.search(r'^.*(?:non.monoton|invalid [pd]ts|corrupt|out of order).*$',message,re.I|re.M):
+                raise ValueError('The copied streams reported unsafe timestamps or packets at a join. '+warning[0][-500:])
 
 
 def enforce_footage(s,data,start,end):
@@ -368,6 +439,13 @@ def start_job(kind, data, previous=None):
     if kind in ('export','mascot'):
         data={**data,'_sound_files':editor.resolve_sounds(DATA,data.get('sounds',[]))}
     if STOPPING.is_set():raise ValueError('PlayThru Studio is closing.')
+    cleaner_request=data.get('request') if kind=='cleaner' else None
+    if cleaner_request is not None and (not isinstance(cleaner_request,str) or not re.fullmatch(r'[0-9a-f]{32}',cleaner_request)):
+        raise ValueError('Invalid Cleaner request ID.')
+    if cleaner_request:
+        with LOCK:
+            for jid,info in CLEANER_JOBS.items():
+                if info['request']==cleaner_request:return {'job':jid}
     s=source_for(data.get('source'))
     scopes=None
     if kind in ('ai','analyze'):
@@ -399,7 +477,8 @@ def start_job(kind, data, previous=None):
         if kind=='cleaner':
             if not data.get('profile'):raise ValueError('Choose a game with Negative References.')
         else:
-            audio=audio_for(s,data.get('audio'))
+            mode=data.get('mode','fast')
+            if mode not in ('fast','precise'):raise ValueError('Choose Fast Export or Precise Export.')
             scopes=editor.remaining_ranges([(0,s['duration'])],data.get('cuts',[]),s['duration'])
             if not data.get('cuts') or not scopes:raise ValueError('Select unwanted sections and leave some footage to export.')
     elif kind in ('cinematics','combine'):
@@ -414,10 +493,23 @@ def start_job(kind, data, previous=None):
         if kind=='subtitles':
             if data.get('method')=='ocr':ai_local.require_packages(ai_local.VISION_PACKAGES)
             elif data.get('method')=='whisper':ai_local.require_packages(ai_local.WHISPER_PACKAGES)
-    if not BUSY.acquire(blocking=False): raise ValueError('Another job is running. Wait for it to finish.')
-    jid=uuid.uuid4().hex
-    monitor=activity.begin(jid)
-    with LOCK: JOBS[jid]={'state':'running','progress':0,'message':'Starting'}
+    with LOCK:
+        if cleaner_request:
+            for jid,info in CLEANER_JOBS.items():
+                if info['request']==cleaner_request:return {'job':jid}
+        if not BUSY.acquire(blocking=False): raise ValueError('Another job is running. Wait for it to finish.')
+        jid=uuid.uuid4().hex
+        monitor=activity.begin(jid)
+        JOBS[jid]={'state':'running','progress':0,'message':'Starting'}
+        if kind in ('cleaner','cleaner-export'):
+            cancel=threading.Event()
+            CANCEL_CLEANER[jid]=cancel
+        if kind=='cleaner':
+            media={**s,'id':data['source'],'path':str(s['path'])}
+            CLEANER_JOBS[jid]={'request':cleaner_request,'source':media,'profile':data['profile']}
+            while len(CLEANER_JOBS)>3:
+                old,_=CLEANER_JOBS.popitem(last=False)
+                JOBS.pop(old,None)
     if kind=='ai':
         with LOCK:
             CANCEL_AI[jid]=cancel
@@ -452,8 +544,8 @@ def start_job(kind, data, previous=None):
             elif kind=='mascot':
                 import mascot
                 result=mascot.export(sys.modules[__name__],s,data,update,cancel)
-            elif kind=='cleaner':result=references.cleaner(sys.modules[__name__],s,data,update)
-            elif kind=='cleaner-export':result=cinematics.combine(sys.modules[__name__],s,scopes,audio,update,label='Cleaned')
+            elif kind=='cleaner':result=references.cleaner(sys.modules[__name__],s,data,update,cancel=cancel)
+            elif kind=='cleaner-export':result=cleaner_export.export(sys.modules[__name__],s,scopes,mode,update,cancel)
             elif kind=='cinematics':result=cinematics.detect(sys.modules[__name__],DATA,s,data,audio,update)
             elif kind=='combine':result=cinematics.combine(sys.modules[__name__],s,scopes,audio,update)
             elif kind=='subtitles': result=subtitles.generate(sys.modules[__name__],s,data,update)
@@ -467,14 +559,17 @@ def start_job(kind, data, previous=None):
             if result.get('analysis_error'):activity.emit('Python',result['analysis_error'],'warning')
             monitor.finish('done','Complete')
             with LOCK: JOBS[jid].update(state='done',progress=100,message='Complete',result=result)
-        except ai_worker.Cancelled as e:
+        except (ai_worker.Cancelled,references.CleanerCancelled,cleaner_export.Cancelled) as e:
             monitor.finish('cancelled',str(e))
             with LOCK: JOBS[jid].update(state='cancelled',message=str(e))
         except Exception as e:
+            if kind=='cleaner':print(f'Footage Cleaner scan {jid} failed: {e}',file=sys.stderr,flush=True)
             monitor.finish('error',str(e))
             with LOCK: JOBS[jid].update(state='error',message=str(e))
         finally:
-            with LOCK: CANCEL_AI.pop(jid,None)
+            with LOCK:
+                CANCEL_AI.pop(jid,None)
+                CANCEL_CLEANER.pop(jid,None)
             BUSY.release()
     with LOCK:
         ACTIVE_JOB=threading.Thread(target=worker,daemon=True)
@@ -493,7 +588,12 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def valid_host(self): return self.headers.get('Host','') in (f'127.0.0.1:{self.server.server_port}',f'localhost:{self.server.server_port}')
     def send_json(self,obj,status=200):
-        b=json.dumps(obj).encode(); self.send_response(status); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(b)
+        b=json.dumps(obj).encode()
+        try:
+            self.send_response(status); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(b)
+        except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):
+            # A disconnected poll or start acknowledgement does not fail its job.
+            pass
     def send_file(self,p,download=False):
         if not p.is_file(): return self.send_error(404)
         size=p.stat().st_size; start=0; end=size-1; r=self.headers.get('Range'); status=200
@@ -557,6 +657,22 @@ class Handler(BaseHTTPRequestHandler):
             try: tool('ffmpeg'); tool('ffprobe'); ready=True; msg='FFmpeg ready'
             except ValueError as e: ready=False; msg=str(e)
             return self.send_json({'ready':ready,'message':msg,'exports':str(EXPORTS),**python_status()})
+        match=re.fullmatch(r'/api/cleaner-(job|result)/([0-9a-f]{32})',path)
+        if match:
+            with LOCK:
+                info=CLEANER_JOBS.get(match[2])
+                job=JOBS.get(match[2],{}).copy() if info else {}
+            if not job:return self.send_json({'error':'This Cleaner scan is no longer available.'},404)
+            result=job.pop('result',None)
+            if match[1]=='job':return self.send_json({**job,'job':match[2],**info})
+            if result is None:return self.send_json({'error':job['message']},409)
+            try:offset=max(0,int(parse_qs(urlparse(self.path).query).get('offset',['0'])[0]))
+            except ValueError:return self.send_json({'error':'Invalid result page.'},400)
+            regions=sorted(result['negative_regions']+result.get('possible_regions',[]),key=lambda item:item['t'])
+            page={'negative_regions':regions[offset:offset+64],
+                  'next':offset+64 if offset+64<len(regions) else None}
+            if offset==0:page.update({k:v for k,v in result.items() if k not in ('negative_regions','possible_regions')})
+            return self.send_json(page)
         if path.startswith('/api/job/'):
             with LOCK: job=JOBS.get(path.split('/')[-1]); result=dict(job) if job else None
             return self.send_json(result or {'error':'Job not found'},200 if result else 404)
@@ -565,10 +681,23 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host() or self.headers.get('X-Studio-Token')!=TOKEN: return self.send_error(403)
         try:
             n=int(self.headers.get('Content-Length',0))
-            if n<0 or n>(17*1024**2 if self.path in ('/api/library','/api/mascot','/api/mascot-library','/api/reference-test','/api/editor-projects','/api/sound-library') else 1024**2 if self.path=='/api/subtitles/save' else 65536): raise ValueError('Request too large.')
+            if n<0 or n>(17*1024**2 if self.path in ('/api/library','/api/mascot','/api/mascot-library','/api/reference-test','/api/cleaner-calibrate','/api/editor-projects','/api/sound-library') else 1024**2 if self.path=='/api/subtitles/save' else 65536): raise ValueError('Request too large.')
             data=json.loads(self.rfile.read(n) or b'{}'); path=urlparse(self.path).path
             if path=='/api/library':
                 with references.database(DATA) as db: result=references.change(db,data)
+            elif path=='/api/cleaner-cancel':
+                with LOCK:
+                    flag=CANCEL_CLEANER.get(data.get('job'))
+                    if flag:flag.set()
+                result={'cancelled':bool(flag)}
+            elif path=='/api/cleaner-test':
+                if not CLEANER_TEST_LOCK.acquire(blocking=False):raise ValueError('A Cleaner frame test is already running.')
+                try:result=references.cleaner_test(sys.modules[__name__],source_for(data.get('source')),data)
+                finally:CLEANER_TEST_LOCK.release()
+            elif path=='/api/cleaner-calibrate':
+                if not CLEANER_TEST_LOCK.acquire(blocking=False):raise ValueError('A Cleaner frame test is already running.')
+                try:result=references.calibrate_reference(sys.modules[__name__],data)
+                finally:CLEANER_TEST_LOCK.release()
             elif path=='/api/reference-test':
                 if not BUSY.acquire(blocking=False):raise ValueError('Wait for the current job to finish.')
                 try:result=references.test_reference(sys.modules[__name__],source_for(data.get('source')),data)
@@ -613,6 +742,8 @@ class Handler(BaseHTTPRequestHandler):
                     else:raise ValueError('Download approval required.')
                 finally:BUSY.release()
             elif path=='/api/import': result=import_source(data.get('path',''))
+            elif path=='/api/save-frame':
+                result=save_frame(source_for(data.get('source')),data)
             elif path=='/api/pick':
                 p=pick_file(); result=import_source(p) if p else {'cancelled':True}
             elif path in ('/api/analyze','/api/preview','/api/export','/api/ai','/api/subtitles','/api/cinematics','/api/combine','/api/mascot','/api/cleaner','/api/cleaner-export'):
@@ -643,10 +774,11 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=self.server.shutdown,daemon=True).start()
                 return
             elif path=='/api/open-folder':
-                EXPORTS.mkdir(parents=True,exist_ok=True)
-                if os.name=='nt': os.startfile(str(EXPORTS))
-                elif sys.platform=='darwin': subprocess.Popen(['open',str(EXPORTS)])
-                else: subprocess.Popen(['xdg-open',str(EXPORTS)])
+                folder=SCREENSHOTS if data.get('screenshots') is True else EXPORTS
+                folder.mkdir(parents=True,exist_ok=True)
+                if os.name=='nt': os.startfile(str(folder))
+                elif sys.platform=='darwin': subprocess.Popen(['open',str(folder)])
+                else: subprocess.Popen(['xdg-open',str(folder)])
                 result={'ok':True}
             else: return self.send_error(404)
             self.send_json(result)

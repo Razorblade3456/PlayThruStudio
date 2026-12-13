@@ -55,7 +55,7 @@
   const t=absoluteClock();
   editVideo.pause();
   if(!highlight||original||(!direct&&!liveProxy)){
-   scope(true);original=false;$('editOriginal').textContent='Show original';nativePlayback(t,false);
+   scope(true);original=false;$('editOriginal').textContent='◉ Show Original';nativePlayback(t,false);
   }
   window.cancelRevealHold();picking=!picking;rect=projected();paint();};
  function point(e){const b=layer.getBoundingClientRect();return [clamp((e.clientX-b.left)/b.width),clamp((e.clientY-b.top)/b.height)];}

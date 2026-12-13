@@ -34,7 +34,7 @@ async function display(state) {
   const game = currentGame();
   $('profile').replaceChildren(new Option('General Mode','general'), new Option('AI Agent','ai'), ...state.games.map(g=>new Option(g.name,g.id)));
   $('profile').value = state.active;
-  $('modeHint').textContent = game ? (game.refs.some(r=>r.kind!=='negative') ? 'Scanning with '+game.name+' · '+game.refs.filter(r=>r.kind!=='negative').length+' positive references' : game.name+' has no references. Add a screenshot or use General Mode.') : 'General Mode · movement, scene changes and audio';
+  $('modeHint').textContent = game ? (game.refs.some(r=>r.kind!=='negative') ? 'Scanning with '+game.name+' · '+game.refs.filter(r=>r.kind!=='negative').length+' highlights to find' : game.name+' has no references. Add a screenshot or use General Mode.') : 'General Mode · movement, scene changes and audio';
   const aiMode=state.active==='ai';
   $('profile').closest('.modes').dataset.mode=aiMode?'ai':game?'reference':'general';
   $('aiPanel').hidden=!aiMode;
@@ -56,11 +56,12 @@ async function display(state) {
   controls();
   if (!game) return;
   $('gameTitle').textContent = game.name+' references';
-  for (const k of ['before','after','threshold']) $(k).value=game.settings[k];
+  for (const k of ['before','after']) $(k).value=game.settings[k];
+  $('threshold').value=Number((game.settings.threshold*100).toFixed(8));
   $('signals').checked=game.settings.signals;
   const list=$('refList');
   list.replaceChildren();
-  for(const [kind,title] of [['positive','Positive References'],['negative','Negative References']]){
+  for(const [kind,title] of [['positive','Highlights to find'],['negative','Screens to remove']]){
    const group=document.createElement('section'),heading=document.createElement('h3');heading.textContent=title;group.append(heading);list.append(group);
    for (const ref of game.refs.filter(r=>(r.kind||'positive')===kind)) {
     const card=document.createElement('article'), img=document.createElement('img'), name=document.createElement('strong');
@@ -115,17 +116,24 @@ $('createGame').onclick=()=>run(()=>mutate({action:'create',name:$('gameName').v
 $('renameGame').onclick=()=>run(()=>mutate({action:'rename',name:$('gameName').value}));
 $('deleteGame').onclick=()=>run(async()=>{if(confirm('Delete '+currentGame().name+' and its references?'))await mutate({action:'delete'});});
 $('saveSettings').onclick=()=>run(async()=>{
-  await mutate({action:'settings',before:$('before').valueAsNumber,after:$('after').valueAsNumber,threshold:$('threshold').valueAsNumber,signals:$('signals').checked});
+  if(!$('threshold').reportValidity())return;
+  await mutate({action:'settings',before:$('before').valueAsNumber,after:$('after').valueAsNumber,threshold:$('threshold').valueAsNumber/100,signals:$('signals').checked});
   $('libraryError').textContent='Settings saved.';
 });
 
 async function editImage(raw,ref,filename='') {
   const img=new Image(); img.src=imageURL(raw); await img.decode();
-  editing={raw,img,id:ref?.id,crop:ref?.crop.slice()||fullRect(),region:ref?.region.slice()||fullRect()};
+  editing={raw,img,id:ref?.id,crop:ref?.crop.slice()||fullRect(),region:ref?.region.slice()||fullRect(),
+    details:structuredClone(ref?.cleaner_options?.details||[]),ignore:structuredClone(ref?.cleaner_options?.ignore||[])};
   $('refTestScore').textContent='';$('refTestImage').hidden=true;$('testRef').disabled=!source;
-  $('eventLabel').value=ref?.label||'';$('refKind').value=ref?.kind||'positive';$('refSensitivity').value=ref?.sensitivity??'';
+  $('eventLabel').value=ref?.label||'';$('refKind').value=ref?.kind||'positive';$('refSensitivity').value=ref?.sensitivity==null?'':Number((ref.sensitivity*100).toFixed(8));
   $('editingFile').textContent=filename||ref.label;
-  $('rectTool').value='crop'; $('refEditor').hidden=false;
+  $('rectTool').value='crop';$('refAdvanced').open=false;
+  $('refMatchArea').value=editing.crop.every((value,i)=>value===fullRect()[i])?'automatic':'object';
+  $('refEditor').hidden=false;
+  $('refCalibration').open=false;$('calibrationMatches').value='';$('calibrationGameplay').value='';
+  $('calibrationStatus').textContent='';$('calibrationResults').replaceChildren();$('applyCalibration').hidden=true;
+  referenceTools();
   const canvas=$('cropCanvas'), ratio=Math.min(1,1100/img.width);
   canvas.width=Math.max(1,Math.round(img.width*ratio)); canvas.height=Math.max(1,Math.round(img.height*ratio));
   paint();
@@ -133,9 +141,12 @@ async function editImage(raw,ref,filename='') {
 async function nextFile() {
   if(!queue.length){closeEditor();return;}
   const file=queue.shift();
+  await editImage(await referenceFile(file),null,file.name);
+}
+async function referenceFile(file){
   if(file.size>12*1024**2)throw Error('Choose a screenshot under 12 MB.');
   const url=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(Error('Cannot read screenshot.'));r.readAsDataURL(file);});
-  await editImage(url.split(',')[1],null,file.name);
+  return url.split(',')[1];
 }
 $('files').onchange=()=>run(async()=>{const files=Array.from($('files').files);closeEditor();queue=files;await nextFile();});
 $('cancelRef').onclick=closeEditor;
@@ -154,10 +165,72 @@ $('testRef').onclick=async()=>{
   finally{button.disabled=!source||!editing;}
 };
 $('saveRef').onclick=()=>run(async()=>{
-  const {raw,id,crop,region}=editing;
-  await mutate({action:'saveRef',id,crop,region,kind:$('refKind').value,sensitivity:$('refSensitivity').value,label:$('eventLabel').value,...(!id&&{image:raw})});
+  if(!$('refSensitivity').checkValidity()){
+    $('refAdvanced').open=true;$('refSensitivity').reportValidity();return;
+  }
+  const {raw,id,crop,region,details,ignore}=editing;
+  await mutate({action:'saveRef',id,crop,region,kind:$('refKind').value,sensitivity:$('refSensitivity').value===''?'':$('refSensitivity').valueAsNumber/100,
+    cleaner_options:{details,ignore},label:$('eventLabel').value,...(!id&&{image:raw})});
   editing=null; $('refEditor').hidden=true;
   await nextFile();
+});
+$('refMatchArea').onchange=()=>{
+  if(!editing)return;
+  $('rectTool').value='crop';
+  if($('refMatchArea').value==='automatic')editing.crop=fullRect();
+  referenceTools();paint();
+};
+function referenceTools(){
+  const negative=$('refKind').value==='negative';
+  $('negativeReferenceTools').hidden=$('negativeAreaTools').hidden=!negative;
+  $('refMatchHint').textContent=$('refMatchArea').value==='object'
+    ?'Draw around a logo, symbol or artwork that stays visible as the rest of the screen changes.'
+    :negative?'Uses the whole screenshot as the example. Matches stable images and checks the screen layout, shapes and patterns when text or animations change.'
+    :'Uses the whole screenshot. Choose Match selected object to look for a HUD icon or other small detail.';
+  $('refCalibration').hidden=!editing?.id;
+  for(const option of $('rectTool').options)if(['detail','ignore'].includes(option.value))option.hidden=!negative;
+  if(!negative&&['detail','ignore'].includes($('rectTool').value))$('rectTool').value='crop';
+  if(editing)$('negativeAreaSummary').textContent=editing.details.length+' distinctive areas · '+editing.ignore.length+' ignored areas';
+}
+$('refKind').onchange=()=>{referenceTools();paint();};
+$('clearNegativeAreas').onclick=()=>{editing.details=[];editing.ignore=[];referenceTools();paint();};
+$('calibrateRef').onclick=()=>run(async()=>{
+  const current=editing,profile=currentGame().id;
+  const positives=Array.from($('calibrationMatches').files),negatives=Array.from($('calibrationGameplay').files);
+  if(!positives.length||!negatives.length||positives.length+negatives.length>12){
+    throw Error('Choose at least one match and one gameplay image, up to 12 examples total.');
+  }
+  $('calibrationStatus').textContent='Testing the saved reference against your examples…';
+  $('applyCalibration').hidden=true;$('calibrationResults').replaceChildren();
+  const examples=[];
+  for(const [files,wanted] of [[positives,true],[negatives,false]]){
+    for(const file of files){
+      const result=await api('cleaner-calibrate',{profile,reference:current.id,
+        preset:$('cleanerPreset').value,image:await referenceFile(file)});
+      examples.push({name:file.name,wanted,...result});
+    }
+  }
+  if(editing!==current)return;
+  const bestUnwanted=Math.max(.45,...examples.filter(e=>!e.wanted&&e.verified).map(e=>e.review_score));
+  const wanted=examples.filter(e=>e.wanted);
+  const weakestWanted=Math.min(...wanted.map(e=>e.review_score));
+  const saved=examples[0].threshold;
+  const suggested=saved>=bestUnwanted+.03&&saved<=weakestWanted-.03?saved:
+    Math.min(.99,Math.max(.50,Math.round((bestUnwanted+weakestWanted)*50)/100));
+  const usable=wanted.every(e=>e.verified)&&weakestWanted-bestUnwanted>=.06&&suggested>bestUnwanted;
+  const threshold=usable?suggested:examples[0].threshold;
+  $('calibrationStatus').textContent=usable?'Suggested minimum match percentage '+Math.round(threshold*100)+'%. Use it, then save the reference.'
+    :'These examples do not separate reliably. Try a more distinctive area or a separate animation reference.';
+  $('calibrationResults').replaceChildren(...examples.map(e=>{
+    const row=document.createElement('li');
+    const detected=e.verified&&e.review_score>=threshold;
+    row.textContent=e.name+' · '+(detected===e.wanted?'Pass':'Fail')+' · '+(detected?'Match':'Keep')+' · '+e.reason;
+    return row;
+  }));
+  if(usable){
+    $('applyCalibration').hidden=false;
+    $('applyCalibration').onclick=()=>{$('refSensitivity').value=Math.round(threshold*100);$('applyCalibration').hidden=true;};
+  }
 });
 function paint() {
   if(!editing)return;
@@ -166,6 +239,14 @@ function paint() {
   for(const key of ['region','crop']){
     const [x,y,w,h]=editing[key];ctx.strokeStyle=key==='region'?'#73f2b1':'#b398ff';ctx.lineWidth=3;
     ctx.strokeRect(x*c.width,y*c.height,w*c.width,h*c.height);
+  }
+  if($('refKind').value==='negative'){
+    for(const [kind,areas,color] of [['detail',editing.details,'#6ce0cb'],['ignore',editing.ignore,'#efad75']]){
+      ctx.strokeStyle=color;
+      for(const [x,y,w,h] of editing.preview?.kind===kind?[...areas,editing.preview.rect]:areas){
+        ctx.strokeRect(x*c.width,y*c.height,w*c.width,h*c.height);
+      }
+    }
   }
 }
 function point(e){
@@ -177,10 +258,20 @@ canvas.onpointerdown=e=>{drag=point(e);canvas.setPointerCapture(e.pointerId);};
 canvas.onpointermove=e=>{
   if(!drag||!editing)return;
   const [x,y]=point(e),[a,b]=drag;
-  editing[$('rectTool').value]=[Math.min(a,x),Math.min(b,y),Math.abs(a-x),Math.abs(b-y)];
+  const kind=$('rectTool').value,rect=[Math.min(a,x),Math.min(b,y),Math.abs(a-x),Math.abs(b-y)];
+  if(kind==='detail'||kind==='ignore')editing.preview={kind,rect};
+  else editing[kind]=rect;
   paint();
 };
-canvas.onpointerup=e=>{canvas.onpointermove(e);drag=null;};
-canvas.onpointercancel=()=>{drag=null;};
+canvas.onpointerup=e=>{
+  canvas.onpointermove(e);drag=null;
+  if($('rectTool').value==='crop'&&editing){$('refMatchArea').value='object';referenceTools();}
+  if(!editing?.preview)return;
+  const {kind,rect}=editing.preview;
+  const areas=kind==='detail'?editing.details:editing.ignore;
+  if(rect[2]>=.02&&rect[3]>=.02&&areas.length<6)areas.push(rect);
+  delete editing.preview;referenceTools();paint();
+};
+canvas.onpointercancel=()=>{drag=null;if(editing){delete editing.preview;paint();}};
 run(async()=>display(await api('library')));
 
