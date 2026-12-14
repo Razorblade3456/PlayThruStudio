@@ -2,6 +2,7 @@
 import base64
 import math
 import uuid
+import text_overlays
 from pathlib import Path
 
 import cv2
@@ -46,6 +47,10 @@ def export(studio,s,d,progress,cancel):
                 doc=studio.subtitles.project(studio.DATA,s,a,b)
                 (Path(work)/'words.ass').write_text(studio.subtitles.ass(studio.editor.timed_subtitles(doc,d),w,h),encoding='utf-8-sig')
                 graph+=',ass=words.ass'
+            text=text_overlays.script(d,w,h,a,b,duration-(b-a))
+            if text:
+                (Path(work)/'overlays.ass').write_text(text,encoding='utf-8-sig')
+                graph+=',ass=overlays.ass'
             args+=['-filter_complex_threads','2','-filter_complex',graph+'[out]','-map','[out]','-c:v','libx264','-threads','4','-crf','18','-pix_fmt','yuv420p']
             if track is not None and 'volume' in d:args+=['-af',f"volume={min(1,max(0,float(d['volume'])))}"]
             if track is not None:args+=['-map',f'1:{track}','-c:a','aac','-b:a','256k']

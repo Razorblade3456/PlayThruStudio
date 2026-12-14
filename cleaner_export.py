@@ -89,6 +89,7 @@ def copy_plan(studio, source, spans, streams, cancel):
     base=Fraction(video['time_base'])
     size=int(video['nal_length_size'])
     duration=source['duration']
+    tolerance=min(MAX_SHIFT,1/max(1,source['fps']))
     boundaries=sorted({a for a,_ in spans}|{b for _,b in spans if b<duration-EPSILON})
     windows=[(t-MAX_SHIFT-.05,t+MAX_SHIFT+.20) for t in boundaries]
     packets=video_packets(studio,source['path'],source['video_index'],windows,cancel)
@@ -98,10 +99,10 @@ def copy_plan(studio, source, spans, streams, cancel):
     plan=[]
     with source['path'].open('rb') as recording:
         for left,right in spans:
-            starts=[p for p in keys if left-EPSILON<=pts(p)<=left+MAX_SHIFT]
-            stops=[p for p in keys if right-MAX_SHIFT<=pts(p)<=right+EPSILON]
+            starts=[p for p in keys if left-EPSILON<=pts(p)<=left+tolerance]
+            stops=[p for p in keys if right-tolerance<=pts(p)<=right+EPSILON]
             if not starts or (not stops and right<duration-EPSILON):
-                raise ValueError('A removal boundary is more than 0.25 s from a safe keyframe.')
+                raise ValueError('A removal boundary is more than one frame from a safe keyframe.')
             first=min(starts,key=pts)
             first_data=packet_bytes(recording,first)
             if not idr(first_data,size):
@@ -233,7 +234,8 @@ def copy_with_audio(studio,source,streams,spans,plan,padding,audio,convert,work,
     verify_audio(studio,target,info,streams,cancel,converted=convert,check_sync=True)
     verify_copy(studio,target,info,streams,plan,padding,cancel)
     adjustment=sum((b-a)-(p['end']-p['start']) for (a,b),p in zip(spans,plan))
-    return info,adjustment,bool(convert)
+    joins=[sum(part['end']-part['start']+padding for part in plan[:i]) for i in range(1,len(plan))]
+    return info,adjustment,bool(convert),joins,total
 
 
 def verify_audio(studio,target,info,source,cancel,converted=None,check_sync=False):
@@ -326,10 +328,74 @@ def precise_ranges(studio, source, streams, spans, work, target, progress, cance
     studio.encode(['-f','concat','-safe','1','-i',listing.name,'-map','0:v:0','-map','0:a?',
                    '-c:v','copy','-c:a','aac','-b:a','256k'],target,lambda _:check(cancel),cwd=work)
     info=metadata(studio,target,cancel)
-    verify_audio(studio,target,info,streams,cancel)
+    verify_audio(studio,target,info,streams,cancel,check_sync=True)
     if abs(float(info['format']['duration'])-total)>max(.15,len(spans)/max(1,source['fps'])):
         raise ValueError('The cleaned recording failed precise duration verification.')
     return info
+
+
+def retained_ranges(duration, cuts):
+    """Subtract the union of explicit cuts from the entire source timeline."""
+    if not isinstance(cuts,list) or len(cuts)>40:
+        raise ValueError('Use no more than 40 removal sections.')
+    ordered=[]
+    for cut in cuts:
+        try:a,b=map(float,cut)
+        except (TypeError,ValueError):raise ValueError('Check the removal timestamps.') from None
+        if not 0<=a<b<=duration+.005 or a>=duration:
+            raise ValueError('Check the removal timestamps.')
+        ordered.append((a,min(b,duration)))
+    retained=[]
+    head=0
+    for a,b in sorted(ordered):
+        if a>head:retained.append((head,a))
+        head=max(head,b)
+    if head<duration:retained.append((head,duration))
+    if not retained:raise ValueError('The selected sections remove the entire recording. Keep some footage to export.')
+    return retained
+
+
+def copy_recording(studio, source, original, target, progress, cancel):
+    """Remux a no-cut export without the restrictions needed at joins."""
+    audio=[stream for stream in original if stream['codec_type']=='audio']
+    convert={i for i,stream in enumerate(audio) if stream['codec_name'] not in ('aac','mp3','ac3','eac3','alac','opus')}
+    args=['-i',str(source['path']),'-map',f"0:{source['video_index']}"]
+    for stream in audio:args+=['-map',f"0:{stream['index']}"]
+    codecs=['-c','copy']
+    for i in sorted(convert):codecs+= [f'-c:a:{i}','aac',f'-b:a:{i}','256k']
+    def copying(at):
+        check(cancel)
+        progress(min(96,3+93*max(0,at)/source['duration']),'Fast Export · copying the full recording')
+    studio.encode([*args,*codecs],target,copying,check_timestamps=True)
+    info=metadata(studio,target,cancel)
+    video=next(s for s in original if s['index']==source['video_index'])
+    copied=next(s for s in info['streams'] if s['codec_type']=='video')
+    for track,(before,after) in enumerate(zip(audio,(s for s in info['streams'] if s['codec_type']=='audio')),1):
+        def offset(stream,picture):
+            return float(stream.get('start_time',0))-float(picture.get('start_time',0))
+        if abs(offset(after,copied)-offset(before,video))>.10:
+            raise AudioError(f'Audio track {track} changed its offset from the video.')
+    verify_audio(studio,target,info,original,cancel,converted=convert)
+    return info,bool(convert)
+
+
+def validate_output(studio,target,info,expected,joins,cancel):
+    video=next((s for s in info['streams'] if s['codec_type']=='video' and s.get('width',0)>0),None)
+    if video is None:raise ValueError('The cleaned recording has no usable video stream.')
+    duration=float(info.get('format',{}).get('duration',0))
+    if not math.isfinite(duration) or abs(duration-expected)>.15:
+        raise ValueError(f'Expected {expected:.3f} seconds, but the cleaned recording contains {duration:.3f} seconds.')
+    # Decode short outputs in full and check the start, each join and the
+    # tail of long outputs. Stream copy additionally verifies packet identity.
+    windows=[(0,duration)] if duration<=20 else [(0,.75),*((max(0,j-.35),.85) for j in joins),(max(0,duration-.85),.85)]
+    for start,length in windows:
+        args=[studio.tool('ffmpeg'),'-nostdin','-v','error','-xerror','-ss',f'{start:.6f}',
+              '-t',f'{length:.6f}','-i',str(target),'-map','0:v:0','-map','0:a?',
+              '-vf','settb=1/1000,setpts=N*10','-fps_mode','passthrough','-enc_time_base:v','1:1000',
+              '-af','asetpts=N/SR/TB',
+              '-abort_on','empty_output','-f','null','-']
+        try:capture(studio,args,cancel,strict=True)
+        except ValueError as exc:raise ValueError(f'The cleaned recording failed playback verification near {start:.3f} seconds. {exc}') from exc
 
 
 def export(studio,source,spans,mode,progress,cancel=None):
@@ -345,21 +411,29 @@ def export(studio,source,spans,mode,progress,cancel=None):
     fallback=None
     shift=0
     converted=False
+    expected=sum(b-a for a,b in spans)
+    full=spans==[(0,source['duration'])]
+    joins=[sum(b-a for a,b in spans[:i]) for i in range(1,len(spans))]
     with tempfile.TemporaryDirectory(prefix='playthru-cleaner-',dir=studio.EXPORTS) as scratch:
         work=Path(scratch)
         target=work/'cleaned.mp4'
         info=None
-        if mode=='fast':
+        if mode=='fast' or full:
             show_method('Fast Export · stream copy')
             progress(1,'Fast Export · checking copy compatibility and keyframes')
             try:
-                info,shift,converted=copy_ranges(studio,source,original,spans,work,target,progress,cancel)
+                if full:info,converted=copy_recording(studio,source,original,target,progress,cancel)
+                else:info,shift,converted,joins_copy,copy_duration=copy_ranges(studio,source,original,spans,work,target,progress,cancel)
+                adjusted_joins=[] if full else joins_copy
+                progress(98,'Checking cleaned video duration and playback')
+                validate_output(studio,target,info,expected if full else copy_duration,adjusted_joins,cancel)
             except AudioError:
                 raise
             except (ValueError,KeyError,StopIteration) as exc:
                 fallback=str(exc)
                 activity.emit('FFmpeg',f'Precise fallback · {fallback}','warning')
                 target.unlink(missing_ok=True)
+                info=None;shift=0
         if info is None:
             show_method('Precise Export · re-encoding')
             progress(1,'Precise Export · checking video encoders')
@@ -375,6 +449,8 @@ def export(studio,source,spans,mode,progress,cancel=None):
                 codec=SOFTWARE
                 show_method(f'Precise Export · {codec[0]}')
                 info=precise_ranges(studio,source,original,spans,work,target,progress,cancel,codec)
+            progress(98,'Checking cleaned video duration and playback')
+            validate_output(studio,target,info,expected,joins,cancel)
             method=f'Precise Export · video re-encoded with {codec[0]}'
         else:method='Fast Export · video copied, audio converted to AAC' if converted else 'Fast Export · original streams copied'
         check(cancel)
@@ -385,5 +461,5 @@ def export(studio,source,spans,mode,progress,cancel=None):
     with studio.LOCK:studio.MEDIA[mid]=final
     show_method(method)
     return dict(media=mid,name=final.name,path=str(final),size=final.stat().st_size,
-                duration=float(info['format']['duration']),method=method,fallback=fallback,alignment=shift,
+                duration=float(info['format']['duration']),expected_duration=expected,method=method,fallback=fallback,alignment=shift,
                 audio_tracks=sum(s['codec_type']=='audio' for s in info['streams']))

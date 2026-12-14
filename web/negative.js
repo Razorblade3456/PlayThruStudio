@@ -17,16 +17,18 @@
   <button type="button" id="cleanerReplay">↻ Replay Section</button>
   <button type="button" id="cleanerConfirm" class="primary">✓ Confirm Removal</button>
   <button type="button" id="cleanerKeep">Keep Footage</button>
+  <span id="cleanerUndoSlot"></span>
   <button type="button" id="cleanerReturn">↑ Return to Detection List</button>
   <label class="subtitle-toggle"><input type="checkbox" id="cleanerAutoAdvance" checked> Auto-advance</label>
  </div>`;
  $('editTransport').before(reviewTools);
+ $('negativeUndo').textContent='↶ Undo';$('cleanerUndoSlot').replaceWith($('negativeUndo'));
  const reviewOrder=()=>[...regions].sort((a,b)=>a.start-b.start||a.end-b.end);
  const stateFor=region=>selected(region)>=0?'confirmed':region.rejected?'rejected':'unreviewed';
  const stateLabel={confirmed:'Confirmed',rejected:'Rejected · Keep footage',unreviewed:'Unreviewed'};
  function updateReview(){
   const ordered=reviewOrder(),index=ordered.indexOf(activeMatch);
-  reviewTools.hidden=!ordered.length;
+  reviewTools.hidden=!ordered.length&&!history.length;
   $('cleanerMatchPosition').textContent=index<0?ordered.length+' matches':'Match '+(index+1)+' of '+ordered.length;
   $('cleanerMatchDetails').textContent=index<0?'':[
    activeMatch.label,activeMatch.score==null?'':Math.round(activeMatch.score*100)+'% match',
@@ -93,7 +95,7 @@
   node.title=region.label+' · '+cleanerTime(region.start)+' → '+cleanerTime(region.end)+' · '+stateLabel[node.dataset.reviewState];
  }
 
- const cleanerSession='playthru.cleaner.job';
+ const cleanerSession='playthru.cleaner.job', exportSession='playthru.cleaner.export';
  const referenceImages=new Map();
  const cleanerMinimum=$('cleanerMinimum');
  const minimumSimilarity=()=>cleanerMinimum.valueAsNumber/100;
@@ -127,6 +129,7 @@
   }catch(error){notice('Could not test the current frame. '+error.message,true);}
   finally{window.cleanerControls();}
  };
+ window.thumbnailAvoid=()=>regions.filter(r=>!r.possible&&!r.rejected).map(r=>[r.start,r.end]);
  window.editCuts=()=>structuredClone(cuts);
  window.restoreCuts=value=>{cuts=Array.isArray(value)?value:[];draw();};
  window.excludedRegions=()=>$('excludeNegative').checked?regions.filter(r=>selected(r)>=0).map(r=>[r.start,r.end]):[];
@@ -154,7 +157,7 @@
   for(const id of ['negativeAdd','negativeCopy','negativeUndo','negativeAll','cleanerExport'])$(id).disabled=blocked;
   $('negativeAdd').disabled||=!valid();$('negativeCopy').disabled||=!cuts.length;
   $('negativeUndo').disabled||=!history.length;$('negativeAll').disabled||=!regions.some(r=>!r.rejected&&(!r.possible||selected(r)>=0));
-  $('cleanerExport').disabled||=!cuts.length;$('negativeResults').inert=blocked;updateReview();
+  $('cleanerExport').disabled||=!source||exportPlan().remaining<=0;$('negativeResults').inert=blocked;updateReview();
  };
  function remember(){
   history.push({regions:regions.map(r=>({...r})),cuts:structuredClone(cuts),profile,active:regions.indexOf(activeMatch)});
@@ -203,7 +206,7 @@
     return result;
    }catch(error){
     if(error.status&&error.status<500&&error.status!==408&&error.status!==429)throw error;
-    $('cleanerConnection').textContent='Connection interrupted. Reconnecting to the Cleaner scan…';
+    $('cleanerConnection').textContent='Connection interrupted. Reconnecting to Footage Cleaner…';
     await new Promise(resolve=>setTimeout(resolve,delay));
     delay=Math.min(5000,delay*2);
    }
@@ -211,27 +214,33 @@
  }
  async function followCleaner(task){
   if(busy)return;
-  cleanerTask=task;busy=true;activeJobKind='cleaner';reviewEnd=null;controls();
+  const isExport=task.kind==='cleaner-export',kind=isExport?'cleaner-export':'cleaner';
+  const session=isExport?exportSession:cleanerSession;
+  cleanerTask=task;busy=true;activeJobKind=kind;reviewEnd=null;controls();
   notice('');$('progress').hidden=false;$('aiTiming').hidden=true;
-  $('progressBar').value=0;$('percent').textContent='0%';$('jobMessage').textContent='Connecting to Cleaner scan';
+  $('progressBar').value=0;$('percent').textContent='0%';$('jobMessage').textContent=isExport?'Connecting to Cleaner export':'Connecting to Cleaner scan';
+  $('cleanerPanel').open=true;
+  if(isExport)$('cleanerExportResult').hidden=true;
   try{
    if(!task.job){
-    await window.finishTimelineSampling?.();
-    task.job=(await reconnect('cleaner',task.data)).job;
-    sessionStorage.setItem(cleanerSession,JSON.stringify(task));
+    await Promise.all([window.finishTimelineSampling?.(),window.finishTextSampling?.()]);
+    task.job=(await reconnect(kind,task.data)).job;
+    sessionStorage.setItem(session,JSON.stringify(task));
    }
-   activeJobId=task.job;followActivity(task.job,'cleaner');
+   activeJobId=task.job;followActivity(task.job,kind);
+   $('cleanerCancel').textContent=isExport?'Cancel export':'Cancel scan';
    $('cleanerCancel').hidden=false;$('cleanerCancel').disabled=false;
    for(;;){
     const state=await reconnect('cleaner-job/'+task.job);
-    if(!source)importResult(state.source);
-    $('cleanerProfile').value=state.profile;
+    if(!source){importResult(state.source);if(isExport)window.restoreCuts(task.data.cuts);}
+    if(!isExport)$('cleanerProfile').value=state.profile;
     $('progressBar').value=state.progress;$('percent').textContent=state.progress+'%';
     $('jobMessage').textContent=state.message;activityJobStatus(state);
-    if(state.state==='cancelled'){notice(state.message);sessionStorage.removeItem(cleanerSession);break;}
+    if(state.state==='cancelled'){notice(state.message);sessionStorage.removeItem(session);break;}
     if(state.state==='error')throw Error(state.message);
     if(state.state==='done'){
      $('cleanerCancel').hidden=true;
+     if(isExport){showExportResult(state.result);break;}
      const page=await reconnect('cleaner-result/'+task.job);
      for(let next=page.next;next!==null;){
       const more=await reconnect('cleaner-result/'+task.job+'?offset='+next);
@@ -242,7 +251,7 @@
     await new Promise(resolve=>setTimeout(resolve,650));
    }
   }catch(error){
-   sessionStorage.removeItem(cleanerSession);notice('Footage Cleaner · '+error.message,true);
+   sessionStorage.removeItem(session);notice('Footage Cleaner · '+error.message,true);
   }finally{
    cleanerTask=null;busy=false;activeJobKind=activeJobId=null;$('progress').hidden=true;
    $('cleanerCancel').hidden=true;refresh();
@@ -253,6 +262,7 @@
   const request=crypto.randomUUID().replaceAll('-','');
   const task={data:{request,source:source.id,profile:$('cleanerProfile').value,reuse,
                    preset:$('cleanerPreset').value,sensitivity:Number($('cleanerSensitivity').value),minimum:minimumSimilarity()}};
+  sessionStorage.removeItem(exportSession);
   sessionStorage.setItem(cleanerSession,JSON.stringify(task));
   followCleaner(task);
  }
@@ -262,8 +272,9 @@
   try{await cleanerRequest('cleaner-cancel',{job:cleanerTask.job});}
   catch(error){$('cleanerConnection').textContent='Cancel could not be sent. Try again when connected.';$('cleanerCancel').disabled=false;}
  };
- const savedScan=sessionStorage.getItem(cleanerSession);
- if(savedScan)setTimeout(()=>{try{followCleaner(JSON.parse(savedScan));}catch{sessionStorage.removeItem(cleanerSession);}},0);
+ const resumeSession=sessionStorage.getItem(exportSession)?exportSession:cleanerSession;
+ const savedTask=sessionStorage.getItem(resumeSession);
+ if(savedTask)setTimeout(()=>{try{followCleaner(JSON.parse(savedTask));}catch{sessionStorage.removeItem(resumeSession);}},0);
  $('cleanerScan').onclick=()=>scan($('cleanerReuse').checked);
  $('cleanerForce').onclick=()=>scan(false);
  $('negativeAdd').onclick=()=>{remember();const s=settings();regions.push({label:'Manual section',start:s.start,end:s.end});draw();};
@@ -308,20 +319,51 @@
   applyCuts(next);
  };
  const cleanerExportMode=$('cleanerExportMode');
+ function exportPlan(){
+  let covered=0,end=0;
+  for(const [a,b] of [...cuts].sort((x,y)=>x[0]-y[0])){
+   covered+=Math.max(0,Math.min(source.duration,b)-Math.max(a,end));end=Math.max(end,b);
+  }
+  return {covered,remaining:source.duration-covered};
+ }
  function exportHint(){
-  $('cleanerExportHint').textContent=cleanerExportMode.value==='fast'
-   ?'Copies compatible video and all audio tracks. Cut edges can expand by up to 0.25 s to reach safe keyframes. Other cuts use Precise Export.'
-   :'Cuts at frame boundaries and re-encodes the retained video. All recording audio tracks are included.';
+  $('cleanerExportHint').textContent=!cuts.length
+   ?'With zero removals, export keeps the entire original recording.'
+   :cleanerExportMode.value==='fast'
+    ?'Copies compatible streams. Cuts more than one frame from a safe keyframe use Precise Export.'
+    :'Cuts at frame boundaries and re-encodes the retained video. All recording audio tracks are included.';
+  if(!source){$('cleanerExportPlan').textContent='Import a recording to see the export plan.';return;}
+  const {covered,remaining}=exportPlan();
+  $('cleanerExportPlan').textContent='Original '+cleanerTime(source.duration)+' · '+cuts.length+' selected · Remove '+cleanerTime(covered)
+   +' · Expected '+cleanerTime(remaining)+' · '+cleanerExportMode.selectedOptions[0].textContent;
+  $('cleanerExport').textContent=cuts.length?'Export full recording with cuts':'Export full recording';
  }
  cleanerExportMode.onchange=exportHint;exportHint();
- $('cleanerExport').onclick=()=>job('cleaner-export',{source:source.id,mode:cleanerExportMode.value,cuts:window.editCuts()},r=>{
-  displayExport(r);
-  const detail=r.fallback?' · '+r.fallback:r.alignment>.001?' · '+r.alignment.toFixed(2)+' s total keyframe adjustment':'';
-  const audio=r.audio_tracks?' · '+r.audio_tracks+' verified audio '+(r.audio_tracks===1?'track':'tracks'):'';
-  notice(r.method+detail+audio+' · Saved to '+r.path);
- });
+ $('jumpCleanerExport').onclick=event=>{
+  event.preventDefault();$('cleanerPanel').open=true;$('cleanerExportBox').scrollIntoView({block:'center'});
+ };
+ $('cleanerExport').onclick=()=>{
+  if(!source||busy)return;
+  const task={kind:'cleaner-export',data:{request:crypto.randomUUID().replaceAll('-',''),source:source.id,
+   mode:cleanerExportMode.value,cuts:window.editCuts()}};
+  sessionStorage.setItem(exportSession,JSON.stringify(task));followCleaner(task);
+ };
+ function showExportResult(r){
+  const root=$('cleanerExportResult'),title=document.createElement('strong'),details=document.createElement('div');
+  title.textContent='Full recording export validated';
+  details.textContent=cleanerTime(r.duration)+' exported · '+cleanerTime(r.expected_duration)+' expected · '+r.audio_tracks+' audio tracks verified';
+  const file=document.createElement('div');file.textContent=r.path;
+  const method=document.createElement('div');method.textContent=r.method+(r.fallback?' · '+r.fallback:'');
+  const actions=document.createElement('div');actions.className='cinema-tools';
+  const folder=document.createElement('button');folder.textContent='Open Folder';
+  folder.onclick=async()=>{try{await api('open-folder',{});}catch(error){notice(error.message,true);}};
+  const download=document.createElement('a');download.href='/download/'+r.media;download.download=r.name;download.textContent='Save another copy';
+  actions.append(folder,download);root.replaceChildren(title,details,method,file,actions);root.hidden=false;
+  notice('Full recording exported · '+cleanerTime(r.duration)+(r.audio_tracks?' · playable audio verified':''));
+ }
  document.addEventListener('recordingchange',()=>{
-  if(!cleanerTask)sessionStorage.removeItem(cleanerSession);
+  if(!cleanerTask){sessionStorage.removeItem(cleanerSession);sessionStorage.removeItem(exportSession);}
+  $('cleanerExportResult').hidden=true;
   regions=[];cuts=[];history=[];activeMatch=null;listReturn=null;boundaryDragging=false;reviewEnd=null;profile='';diagnostics=[];elapsed=null;
   $('cleanerStats').replaceChildren();$('cleanerInspection').hidden=true;$('cleanerClipboardFallback')?.remove();draw();
  });
@@ -339,10 +381,10 @@
  }
  function draw(){
   markers.replaceChildren();$('negativeResults').replaceChildren();
+  exportHint();
   if(!source){$('cleanerStatus').textContent='Import a recording to get started.';window.cleanerControls();return;}
-  let covered=0,end=0;
-  for(const [a,b] of [...cuts].sort((x,y)=>x[0]-y[0])){covered+=Math.max(0,b-Math.max(a,end));end=Math.max(end,b);}
-  $('cleanerStatus').textContent='Original '+fmt(source.duration,true)+' · Cleaned '+fmt(source.duration-covered,true)+' · '+cuts.length+' selected · '+fmt(covered,true)+' to remove';
+  const {covered,remaining}=exportPlan();
+  $('cleanerStatus').textContent='Original '+fmt(source.duration,true)+' · Cleaned '+fmt(remaining,true)+' · '+cuts.length+' selected · '+fmt(covered,true)+' to remove';
   $('cleanerRemovedDuration').textContent=fmt(covered,true)+' to remove';
   const union=regions.filter(r=>!r.possible).sort((a,b)=>a.start-b.start);
   let total=0,priorEnd=0;
@@ -357,8 +399,8 @@
     ?(b.score??-1)-(a.score??-1)||a.start-b.start:a.start-b.start);
   for(const region of ordered){
    const marker=document.createElement('i');
-   marker.onpointerdown=e=>e.stopPropagation();
-   marker.onclick=e=>{e.stopPropagation();selectMatch(region);};marker.className='negative';
+   marker.onpointerdown=e=>{if(!e.shiftKey)e.stopPropagation();};
+   marker.onclick=e=>{if(!e.shiftKey){e.stopPropagation();selectMatch(region);}};marker.className='negative';
    marker.style.left=100*region.start/source.duration+'%';marker.style.width=100*(region.end-region.start)/source.duration+'%';
    marker.match=region;markerState(marker,region);markers.append(marker);
    const row=document.createElement('div');row.className='cinema-tools negative-row';row.match=region;

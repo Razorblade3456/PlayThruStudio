@@ -1,5 +1,7 @@
 """PlayThru Studio — local-only gameplay clip editor (Python 3.10+)."""
 from __future__ import annotations
+import text_overlays
+import assistant_tools
 import activity
 import editor
 import cinematics
@@ -26,6 +28,7 @@ CLEANER_JOBS = collections.OrderedDict()
 CANCEL_CLEANER = {}
 CLEANER_TEST_LOCK = threading.Lock()
 AI_JOB_HISTORY = collections.deque()
+ASSISTANT_JOB_HISTORY = collections.deque()
 AI_REQUESTS = {}
 SOURCES = {}
 MEDIA = {}
@@ -391,6 +394,7 @@ def render(s,data,preview=False,progress=lambda *a:None):
     if framing=='blur' and layout=='vertical': vf=editor.blurred_frame(w,h,data)
     vf=picture_zoom(vf,w,h,data)
     outline=None if preview else editor.reveal_outline(data,w,h,duration)
+    clip_duration=duration
     if not preview:
         vf=editor.reveal_filter(vf,w,h,data,duration)
         duration=editor.reveal_duration(data,duration)
@@ -402,6 +406,8 @@ def render(s,data,preview=False,progress=lambda *a:None):
     subtitle_doc=subtitles.project(DATA,s,start,end) if data.get('subtitle_enabled') is True else None
     burn=bool(subtitle_doc and subtitle_doc['words'])
     if burn: vf+=',ass=captions.ass'
+    text=None if preview else text_overlays.script(data,w,h,start,end,duration-clip_duration)
+    if text:vf+=',ass=overlays.ass'
     if audio is None: args+=['-an']
     else: args+=['-map',f'0:{audio}','-c:a','aac','-b:a','192k' if preview else '256k','-ac','2']
     volume=float(data.get('volume',1))
@@ -414,7 +420,8 @@ def render(s,data,preview=False,progress=lambda *a:None):
     activity.stage('FFmpeg',f'Encoding {layout} {"preview" if preview else "export"} · {w} × {h}')
     progress(1,'Encoding preview' if preview else 'Encoding high-quality MP4')
     try:
-        with (tempfile.TemporaryDirectory(dir=folder) if burn or outline else contextlib.nullcontext()) as work:
+        with (tempfile.TemporaryDirectory(dir=folder) if burn or outline or text else contextlib.nullcontext()) as work:
+            if text:(Path(work)/'overlays.ass').write_text(text,encoding='utf-8-sig')
             if outline:(Path(work)/'reveal.ass').write_text(outline,encoding='utf-8-sig')
             if burn: (Path(work)/'captions.ass').write_text(subtitles.ass(editor.timed_subtitles(subtitle_doc,data),w,h),encoding='utf-8-sig')
             report=lambda t:progress(min(99,max(1,t/duration*100)), 'Encoding preview' if preview else 'Encoding high-quality MP4')
@@ -439,7 +446,7 @@ def start_job(kind, data, previous=None):
     if kind in ('export','mascot'):
         data={**data,'_sound_files':editor.resolve_sounds(DATA,data.get('sounds',[]))}
     if STOPPING.is_set():raise ValueError('PlayThru Studio is closing.')
-    cleaner_request=data.get('request') if kind=='cleaner' else None
+    cleaner_request=data.get('request') if kind in ('cleaner','cleaner-export') else None
     if cleaner_request is not None and (not isinstance(cleaner_request,str) or not re.fullmatch(r'[0-9a-f]{32}',cleaner_request)):
         raise ValueError('Invalid Cleaner request ID.')
     if cleaner_request:
@@ -460,6 +467,8 @@ def start_job(kind, data, previous=None):
         ai_local.require_packages(packages)
         audio=audio_for(s,data.get('audio'))
         cancel=threading.Event()
+    elif kind in ('thumbnail-ai','rank-ai'):
+        assistant_tools.scopes(data,s['duration'])
     elif kind=='analyze':
         try: seconds=int(data.get('seconds',45)); count=int(data.get('count',6))
         except (ValueError,TypeError): raise ValueError('Invalid scan settings.')
@@ -479,8 +488,7 @@ def start_job(kind, data, previous=None):
         else:
             mode=data.get('mode','fast')
             if mode not in ('fast','precise'):raise ValueError('Choose Fast Export or Precise Export.')
-            scopes=editor.remaining_ranges([(0,s['duration'])],data.get('cuts',[]),s['duration'])
-            if not data.get('cuts') or not scopes:raise ValueError('Select unwanted sections and leave some footage to export.')
+            scopes=cleaner_export.retained_ranges(s['duration'],data.get('cuts',[]))
     elif kind in ('cinematics','combine'):
         audio=audio_for(s,data.get('audio'))
         if kind=='cinematics':ai_local.require_packages({'scenedetect':'scenedetect',**ai_local.VISION_PACKAGES})
@@ -501,14 +509,18 @@ def start_job(kind, data, previous=None):
         jid=uuid.uuid4().hex
         monitor=activity.begin(jid)
         JOBS[jid]={'state':'running','progress':0,'message':'Starting'}
+        if kind in ('thumbnail-ai','rank-ai'):
+            ASSISTANT_JOB_HISTORY.append(jid)
+            if len(ASSISTANT_JOB_HISTORY)>4:JOBS.pop(ASSISTANT_JOB_HISTORY.popleft(),None)
         if kind in ('cleaner','cleaner-export'):
             cancel=threading.Event()
             CANCEL_CLEANER[jid]=cancel
-        if kind=='cleaner':
+        if kind in ('cleaner','cleaner-export'):
             media={**s,'id':data['source'],'path':str(s['path'])}
-            CLEANER_JOBS[jid]={'request':cleaner_request,'source':media,'profile':data['profile']}
-            while len(CLEANER_JOBS)>3:
-                old,_=CLEANER_JOBS.popitem(last=False)
+            CLEANER_JOBS[jid]={'request':cleaner_request,'source':media,'profile':data.get('profile'),'kind':kind}
+            same_kind=[key for key,info in CLEANER_JOBS.items() if info['kind']==kind]
+            for old in same_kind[:-3]:
+                CLEANER_JOBS.pop(old,None)
                 JOBS.pop(old,None)
     if kind=='ai':
         with LOCK:
@@ -520,7 +532,7 @@ def start_job(kind, data, previous=None):
                 old=AI_JOB_HISTORY.popleft()
                 JOBS.pop(old,None)
                 AI_REQUESTS.pop(old,None)
-    if kind=='mascot' or kind=='preview' and data.get('quality'):
+    if kind in ('mascot','thumbnail-ai','rank-ai') or kind=='preview' and data.get('quality'):
         cancel=threading.Event()
         with LOCK:CANCEL_AI[jid]=cancel
     def update(p,msg):
@@ -544,6 +556,7 @@ def start_job(kind, data, previous=None):
             elif kind=='mascot':
                 import mascot
                 result=mascot.export(sys.modules[__name__],s,data,update,cancel)
+            elif kind in ('thumbnail-ai','rank-ai'):result=assistant_tools.run(sys.modules[__name__],s,data,kind,update,cancel)
             elif kind=='cleaner':result=references.cleaner(sys.modules[__name__],s,data,update,cancel=cancel)
             elif kind=='cleaner-export':result=cleaner_export.export(sys.modules[__name__],s,scopes,mode,update,cancel)
             elif kind=='cinematics':result=cinematics.detect(sys.modules[__name__],DATA,s,data,audio,update)
@@ -622,7 +635,7 @@ class Handler(BaseHTTPRequestHandler):
         path=urlparse(self.path).path
         if path=='/':
             b=(ROOT/'web'/'index.html').read_text(encoding='utf-8').replace('__SESSION_TOKEN__',TOKEN).encode(); self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self' data:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"); self.end_headers(); self.wfile.write(b); return
-        if path in ('/style.css','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js','/cinematics.js','/mascot.js','/editor.js','/reveal.js','/editor-ui.js','/timeline-tools.js','/sounds.js','/negative.js'): return self.send_file(ROOT/'web'/path[1:])
+        if path in ('/style.css','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js','/cinematics.js','/mascot.js','/editor.js','/reveal.js','/editor-ui.js','/timeline-tools.js','/shorts-text.js','/assistant.js','/sounds.js','/negative.js'): return self.send_file(ROOT/'web'/path[1:])
         if path.startswith('/sound-media/'):
             sound=path.rsplit('/',1)[-1]
             file=editor.sound_path(DATA,sound)
@@ -664,7 +677,10 @@ class Handler(BaseHTTPRequestHandler):
                 job=JOBS.get(match[2],{}).copy() if info else {}
             if not job:return self.send_json({'error':'This Cleaner scan is no longer available.'},404)
             result=job.pop('result',None)
-            if match[1]=='job':return self.send_json({**job,'job':match[2],**info})
+            if match[1]=='job':
+                if info['kind']=='cleaner-export' and result is not None:job['result']=result
+                return self.send_json({**job,'job':match[2],**info})
+            if info['kind']=='cleaner-export':return self.send_json({'error':'Use export job status for this result.'},404)
             if result is None:return self.send_json({'error':job['message']},409)
             try:offset=max(0,int(parse_qs(urlparse(self.path).query).get('offset',['0'])[0]))
             except ValueError:return self.send_json({'error':'Invalid result page.'},400)
@@ -742,11 +758,15 @@ class Handler(BaseHTTPRequestHandler):
                     else:raise ValueError('Download approval required.')
                 finally:BUSY.release()
             elif path=='/api/import': result=import_source(data.get('path',''))
+            elif path=='/api/text-preview':
+                if not BUSY.acquire(blocking=False):raise ValueError('Text preview is available after the current job.')
+                try:result=text_overlays.preview(sys.modules[__name__],data)
+                finally:BUSY.release()
             elif path=='/api/save-frame':
                 result=save_frame(source_for(data.get('source')),data)
             elif path=='/api/pick':
                 p=pick_file(); result=import_source(p) if p else {'cancelled':True}
-            elif path in ('/api/analyze','/api/preview','/api/export','/api/ai','/api/subtitles','/api/cinematics','/api/combine','/api/mascot','/api/cleaner','/api/cleaner-export'):
+            elif path in ('/api/analyze','/api/preview','/api/export','/api/ai','/api/subtitles','/api/cinematics','/api/combine','/api/mascot','/api/cleaner','/api/cleaner-export','/api/thumbnail-ai','/api/rank-ai'):
                 if path in ('/api/ai','/api/analyze'):data={key:value for key,value in data.items() if not key.startswith('_')}
                 result=start_job(path.rsplit('/',1)[-1],data)
             elif path=='/api/mascot-library':

@@ -44,6 +44,7 @@ def main():
             for i in range(2):
                 expect(el('editingFile')).to_have_text(files[i].name)
                 draw([40/320,24/180,64/320,48/180])
+                el('refAdvanced').locator('summary').click()
                 el('rectTool').select_option('region');draw([.05,.05,.33,.38])
                 el('eventLabel').fill('Kill');el('saveRef').click()
             expect(page.locator('#refList article')).to_have_count(2)
@@ -52,7 +53,7 @@ def main():
             expect(page.locator('#refList strong').first).to_have_text('Victory')
             page.get_by_role('button',name='Delete',exact=True).first.click()
             expect(page.locator('#refList article')).to_have_count(1)
-            page.locator('#library summary').click();el('before').fill('1');el('after').fill('1');el('saveSettings').click()
+            page.locator('#gameTools > details > summary').click();el('before').fill('1');el('after').fill('1');el('saveSettings').click()
             expect(el('libraryError')).to_have_text('Settings saved.')
             gid=el('profile').input_value()
             proc.terminate();proc.wait()

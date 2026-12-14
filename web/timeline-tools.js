@@ -11,7 +11,7 @@
  tools.className='cinema-tools preview-timeline-tools';tools.hidden=true;
  $('editTransport').after(ruler,strip,scroll,tools);
  tools.append($('editZoom').parentElement,$('editSnap').parentElement);
- let thumbnail=null,request=0,dragging=false,pending=null,timer=0,range=null,pan=null,blockPan=null;
+ let thumbnail=null,paintedThumbnail=null,request=0,dragging=false,pending=null,timer=0,range=null,pan=null,blockPan=null;
  const cache=new Map();
  const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
  window.timelineOrigin=(fallback,span)=>clamp(pan??fallback,0,Math.max(0,source.duration-span));
@@ -41,7 +41,7 @@
     pending=capture;
     let r;
     try{r=await capture;}finally{if(pending===capture)pending=null;}
-    if(id!==request||busy)return;
+    if(id!==request||busy){if(!busy&&range&&key!==range.key)queueSample();return;}
     if(key!==range.key){queueSample();return;}
     images.push(r.image);cache.set(a,r.image);if(cache.size>60)cache.delete(cache.keys().next().value);
    }
@@ -52,10 +52,15 @@
   const s=settings(),key=[s.source,origin.toFixed(3),span.toFixed(3)].join('/');
   const changed=range?.key!==key;range={origin,span,key};
   strip.hidden=tools.hidden=ruler.hidden=!source;
-  strip.replaceChildren();
-  if(thumbnail?.key===key){
-   for(const data of thumbnail.images){const img=new Image();img.src='data:image/jpeg;base64,'+data;img.alt='';img.draggable=false;strip.append(img);}
-  }else if(changed||!pending)queueSample();
+  const images=thumbnail?.key===key?thumbnail:null;
+  for(const node of [...strip.children])if(node.tagName!=='IMG'||paintedThumbnail!==images)node.remove();
+  if(images&&paintedThumbnail!==images){
+   for(const data of images.images){
+    const img=new Image();img.src='data:image/jpeg;base64,'+data;img.alt='';img.draggable=false;strip.append(img);
+   }
+  }
+  paintedThumbnail=images;
+  if(!images&&(changed||!pending))queueSample();
   bindScrub(strip,()=>[origin,origin+span],true);
   window.attachClipBlock(strip,s,origin,span);strip.append(playhead);window.paintCleanerTimeline?.(strip,origin,span);drawRuler();updateScroll();updateHead();
  };

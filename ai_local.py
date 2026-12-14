@@ -13,6 +13,8 @@ import re
 import shutil
 import sys
 import sqlite3
+import socket
+import threading
 import time
 
 CATEGORIES = ['Emotional Moments','Goated / Epic Moments','Funny Moments','Action Moments',
@@ -85,8 +87,9 @@ def validate_name(name):
         raise ValueError('Choose an installed local vision model.')
 
 
-def rpc(endpoint,body=None,timeout=120):
+def rpc(endpoint,body=None,timeout=120,cancel=None):
     conn=http.client.HTTPConnection('127.0.0.1',int(os.environ.get('PLAYTHRU_OLLAMA_PORT','11434')),timeout=timeout)
+    done=None
     try:
         conn.request('POST' if body is not None else 'GET','/api/'+endpoint,
                      json.dumps(body).encode() if body is not None else None,{'Content-Type':'application/json'})
@@ -96,6 +99,16 @@ def rpc(endpoint,body=None,timeout=120):
             activity.emit('Ollama / Qwen',body['prompt'],'prompt',model=name)
             for pic in body.get('images',()):
                 activity.emit('Ollama / Qwen','Screenshot supplied to the model','screenshot',image=pic)
+        if cancel is not None and conn.sock is not None:
+            done=threading.Event()
+            stream_socket=conn.sock
+            def stop():
+                while not done.wait(.15):
+                    if cancel.is_set():
+                        try:stream_socket.shutdown(socket.SHUT_RDWR)
+                        except OSError:pass
+                        return
+            threading.Thread(target=stop,daemon=True).start()
         reply=conn.getresponse()
         if reply.status!=200:
             error=f'Ollama HTTP {reply.status}: '+reply.read(4096).decode(errors='replace')[:450]
@@ -130,7 +143,9 @@ def rpc(endpoint,body=None,timeout=120):
         return ai_response.parse(raw)
     except (OSError,http.client.HTTPException) as exc:
         raise ai_response.ServiceError('Local Ollama is unavailable or timed out. Start Ollama and check AI Setup.') from exc
-    finally:conn.close()
+    finally:
+        if done is not None:done.set()
+        conn.close()
 
 
 def local_model(name):

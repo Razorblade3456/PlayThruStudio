@@ -7,7 +7,6 @@ import unittest
 from unittest.mock import patch
 
 import cleaner_export
-import editor
 import studio
 
 
@@ -41,7 +40,7 @@ class CleanerExportTest(unittest.TestCase):
         return json.loads(result.stdout)['streams']
 
     def remove(self,cuts,mode,cancel=None,progress=lambda *_:None):
-        spans=editor.remaining_ranges([(0,self.s['duration'])],cuts,self.s['duration'])
+        spans=cleaner_export.retained_ranges(self.s['duration'],cuts)
         with patch.object(studio,'EXPORTS',self.root/'out'):
             return cleaner_export.export(studio,self.s,spans,mode,progress,cancel)
 
@@ -113,7 +112,7 @@ class CleanerExportTest(unittest.TestCase):
         frames=self.md5_frames(self.video)
         for cuts,expected,adjustment in (
             ([(0,1.97)],frames[60:],.03),
-            ([(5.04,6.97),(10.03,12)],frames[:150]+frames[210:300],.10),
+            ([(5.03,6.97),(10.03,12)],frames[:150]+frames[210:300],.09),
         ):
             result=self.remove(cuts,'fast')
             self.assertTrue(result['method'].startswith('Fast'),result)
@@ -137,6 +136,25 @@ class CleanerExportTest(unittest.TestCase):
             beeps=[float(t) for t in re.findall(r'silence_end: ([\d.]+)',analysis.stderr) if float(t)<pts[-1]-.05]
             self.assertEqual(len(beeps),3)
             for flash,beep in zip(flashes,beeps):self.assertAlmostEqual(flash,beep,delta=.065)
+
+    def test_full_recording_export_and_overlapping_removals(self):
+        full=self.remove([],'fast')
+        self.assertIn('streams copied',full['method'])
+        self.assertEqual(self.md5_frames(full['path']),self.md5_frames(self.video))
+        self.assertAlmostEqual(full['duration'],12,delta=.05)
+        self.assertEqual(full['audio_tracks'],2)
+        cuts=[(6,8),(3,4),(2,3.5)]
+        result=self.remove(cuts,'fast')
+        self.assertAlmostEqual(result['expected_duration'],8,delta=.00001)
+        self.assertAlmostEqual(result['duration'],8,delta=.09)
+        self.assertEqual(cleaner_export.retained_ranges(12,[(.01,11.99)]),[(0,.01),(11.99,12)])
+        with self.assertRaisesRegex(ValueError,'entire recording'):
+            cleaner_export.retained_ranges(12,[(3,12),(0,4)])
+
+    def test_validation_rejects_a_playable_but_short_file(self):
+        info=cleaner_export.metadata(studio,self.video,None)
+        with self.assertRaisesRegex(ValueError,'Expected 4848'):
+            cleaner_export.validate_output(studio,self.video,info,4848,[],None)
 
     def test_cancellation_removes_unpublished_output(self):
         cancel=threading.Event()

@@ -23,6 +23,7 @@ function closeEditor() {
 }
 
 async function display(state) {
+  if(state.active==='ai')state={...state,active:'general'};
   const previous = libraryState?.active;
   libraryState = state;
   const selected=$('aiReference').value;
@@ -32,7 +33,7 @@ async function display(state) {
   window.cleanerProfiles?.(state);
   const version = ++revision;
   const game = currentGame();
-  $('profile').replaceChildren(new Option('General Mode','general'), new Option('AI Agent','ai'), ...state.games.map(g=>new Option(g.name,g.id)));
+  $('profile').replaceChildren(new Option('General Mode','general'), ...state.games.map(g=>new Option(g.name,g.id)));
   $('profile').value = state.active;
   $('modeHint').textContent = game ? (game.refs.some(r=>r.kind!=='negative') ? 'Scanning with '+game.name+' · '+game.refs.filter(r=>r.kind!=='negative').length+' highlights to find' : game.name+' has no references. Add a screenshot or use General Mode.') : 'General Mode · movement, scene changes and audio';
   const aiMode=state.active==='ai';
