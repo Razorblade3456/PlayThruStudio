@@ -124,7 +124,7 @@
   layer.classList.toggle('picking',picking);
   if(!active)sounded=false;
   if(active&&r.sound&&!sounded&&(!editVideo.paused||hold)){sounded=true;if(t-r.time<.18){ctx??=new AudioContext();ctx.resume();const o=ctx.createOscillator(),g=ctx.createGain(),now=ctx.currentTime;o.frequency.value=r.sound==='Chime'?880:330;g.gain.setValueAtTime(.125,now);g.gain.linearRampToValueAtTime(0,now+.18);o.connect(g).connect(ctx.destination);o.start();o.stop(now+.18);}}
-  if(hold){window.repaintMascot?.();window.tickShortText?.();}
+  if(hold){window.repaintMascot?.();window.tickShortText?.();window.tickImageReveal?.();}
   if($('framing').value==='blur'&&(active||picking))window.paintBlur?.();
   if(r&&(!editVideo.paused||(hold&&!hold.paused)))frame=requestAnimationFrame(paint);
  }

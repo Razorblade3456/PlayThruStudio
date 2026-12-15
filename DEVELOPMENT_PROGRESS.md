@@ -1,0 +1,54 @@
+# Development progress
+
+## Starting point
+
+Commit `ca833fa` already contained Find Best Thumbnails, Rank Highlights, the Shorts text editor, a text timeline, saved and built-in text styles, and shared libass text rendering for preview and export. The previous session had verified the FFmpeg export coverage but had not completed a live Ollama run or a browser end-to-end pass.
+
+## Implemented in this session
+
+- Image Reveal imports PNG, JPEG and WebP. Projects store the imported image identifier and the source-timed reveal settings. The editor supports multiple reveals, a draggable track, adjustable edges, Fit and Fill, vertical background blur, position and size, game-audio modes, and an optional end on the image. Defaults are 0.5 seconds of fade, 3 seconds of display, Fit, continued game audio and a return to footage.
+- The normal clip exporter and the mascot exporter use the same image composition code as the preview. Image Reveal timing maps through existing Reveal freeze frames. Audio attenuation runs before sound effects are mixed.
+- The preview toolbar groups Save Current Frame with the frame and five-second navigation controls. Frame stepping reads original presentation timestamps and carries the selected timestamp through to Save Current Frame.
+- Assistant rating requests allow more time for a cold Ollama load and limit the score to half-point increments. Existing text and AI controls remain in the clip workflow.
+
+## Verification
+
+- All 55 Python tests passed. Image Reveal coverage includes PNG, JPEG and WebP imports, multiple fades, fade and mute audio modes, an image ending the export, blurred vertical framing, text layers, subtitles, mascot composition, Reveal zoom and freeze timing, a sound cue, and a variable-rate frame step followed by an exact PNG capture. The suite also exercises Footage Cleaner exports and source preservation.
+- An AOT3 Part 11 recording stepped from 25.416667 s to 25.433333 s and saved a 1724 × 1080 frame. A six-second 1080 × 1920 export with Image Reveal and text retained one audio track and decoded successfully with FFmpeg.
+- JavaScript control tests used a simulated DOM to check text dragging and resizing, style persistence, project restoration, text timeline trimming, Image Reveal timeline movement and preview audio gain. A full browser click-through remains open. Headless Edge timed out, and the browser automation provider could not open the isolated local preview.
+- The installed Qwen 2B model completed both Assistant jobs on AOT3 Part 11. The cold thumbnail run took 244.38 seconds and returned two candidates rated 8.0 and 7.0 at 21.666667 s and 31.000000 s. The warm ranking of two clips took 4.19 seconds and returned 10.0 and 7.5. Earlier cold runs exceeded the old timeout during model startup and image processing. Live browser end-to-end Assistant and layout checks remain open.
+
+## Studio 2.0
+
+### Audit and checkpoint
+
+The checkpoint stores the Git history and the uncommitted Image Reveal work separately in `.venv/pre-2.0.bundle` and `.venv/pre-2.0-working-tree.zip`. The audit found existing Cleaner decode validation, stream-copy and hardware fallback, reconnectable scan/export jobs, and source-timed editing tracks. The Git updater, offline tutorials, manual thumbnail comparison and optional AI match verification were missing. The Windows ZIP builder also omitted modules required at application startup.
+
+
+### Editing, exports and Cleaner
+
+- Fixed the subtitle export guard to compare the same settings shape on both sides of the asynchronous save. Added cancellation and playback validation to clip and mascot exports, including joins when confirmed removals intersect a Short. Generic job polling now retries transient status failures without resubmitting the job.
+- Tried moving a whole-frame rejection ahead of Cleaner tile calculations. An initial pair took 7.469 s before and 5.937 s after, but three alternating before-and-after runs on the same AOT3 excerpt measured medians of 3.264 s and 3.269 s with identical intervals. Restored the original matcher because the gain did not repeat. A 76-minute AOT3 Part 6 validation scan returned 13 confirmed detections plus 14 review candidates with 10 active references. Visually verified the 3673.5–3681.8 s section against Loading Screen 7.
+- The final scan with the original matcher took 283.515 seconds. Its process tree peaked at 255.8 MiB of resident memory, including decoding processes. The cached scan took 0.235 seconds and returned identical confirmed and review sections.
+- Kept pending autosaves associated with their original recording when switching media. The update flow flushes the current project and subtitle changes before leaving the editor.
+- Corrected the classification of FFmpeg errors after an audio-only retry. A video DTS error was attributed to the previous audio failure, bypassing Precise Export. The regression reproduces the two errors in order and verifies a playable 10-second fallback with two audio tracks.
+- Verified a real AOT3 source of 4568.267 seconds remained 4568.267 seconds with its original audio track after a 19.359-second stream copy without removals. A separate 23-second excerpt containing the verified loading screen exported to exactly 14.7 seconds with audio after a precise cut.
+- Exported the same full 76-minute recording with the verified 8.3-second loading-screen removal. Fast Export selected the NVENC precise fallback. It finished in 739.516 seconds and FFprobe reported the expected 4559.967 seconds with one playable, synchronized audio track. The start, join and tail decoded successfully. The source file's size and modification time were unchanged.
+
+### Settings, tutorials and updates
+
+- Added 17 searchable offline tutorials, with shortcuts from editing and review controls. Updates show the branch version, commit, check time, recent commit notes, and installation status. Automatic checking is optional and installation requires an explicit restart action.
+- The updater fetches the configured upstream and stages a dependency check before a fast-forward. It refuses a dirty checkout, divergence, tracked changes to personal-data paths, and updates during an active job. A verified restart uses the same loopback port. If the new version fails to start, the updater can switch to the saved recovery branch without rewriting the tracked branch.
+- Tested a real fast-forward and HTTP startup using a disposable clone and bundle upstream. Six personal files were preserved byte for byte. Fixture checks covered a failed fetch, uncommitted changes, interrupted preflight, and failed-startup recovery. The Windows sandbox blocked the Git shell used by local repository transport, so the disposable tests use Git’s built-in bundle transport.
+
+### AI Content Assistant
+
+- Added comparison of two to four local screenshots, a rating for the manually selected range, and an explicit AI Second Opinion button beside Cleaner references. The second opinion is advisory and does not drive removal decisions. Ordinary scans and exports do not call Ollama.
+- Live Qwen 2B on AOT3 rated two distinct screenshots in 222.64 s on a cold start, two highlights in 7.20 s once loaded, and scored a frame-versus-reference example in 2.31 s. The model called its evidence identical, illustrating that high similarity scores can overstate certainty. A warm thumbnail search took 23.95 s. The four repeated jobs returned their cached results in 0.26–0.31 s.
+
+### Regression and review
+
+- All 62 Python tests passed in 99.931 seconds on the final run. The JavaScript harness verified subtitle export with text and image effects, recovery after a transient status failure, and the offline tutorial inventory. All frontend JavaScript passed syntax checks. The staged Windows ZIP had 85 entries and passed the startup dependency check.
+- The controlled Cleaner run detected both references in three consecutive uncached scans, with identical boundaries, then replayed the cached results. A synthetic three-hour recording returned the expected loading screen near the end. The rotating, shifting, varying-brightness reference remained one continuous match. A new HTTP client reconnected to a running scan without duplicating the job and retrieved identical results after completion.
+- In Edge, imported AOT3 footage, stepped one original frame, and saved two separate 1920 × 1080 PNGs at 00:00:00.033. Both decoded successfully. Verified the context help, tutorial search and installed version display. Fixed the contextual Settings entry point to also load update information. Complete browser workflow and desktop-width coverage remain open. The optional Playwright suite was unavailable in this environment.
+- The updater was exercised with a disposable Git upstream. An in-app installation over authenticated GitHub transport remains untested.

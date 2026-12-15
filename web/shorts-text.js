@@ -71,7 +71,7 @@
  const track=document.createElement('div');track.className='short-track';track.hidden=true;
  track.setAttribute('aria-label','Text track');$('previewFilmstrip').after(track);
  const add=document.createElement('button');add.id='shortAdd';add.className='secondary';add.textContent='＋ Add Text';
- $('captureFrame').after(add);
+ $('preview').after(add);
  const inputFields=[...panel.querySelectorAll('[data-text]')];
  const item=()=>overlays.find(layer=>layer.id===active);
  const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
@@ -305,6 +305,7 @@
    track.append(block);
   }
  }
+ window.textEditRunning=()=>Boolean(drag||trackDrag);
  window.textOverlays=()=>structuredClone(overlays);
  window.restoreTextOverlays=items=>{overlays=Array.isArray(items)?items:[];if(!item())active=overlays[0]?.id??null;paint();readout();};
  window.paintShortText=paint;

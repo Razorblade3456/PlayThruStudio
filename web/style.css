@@ -105,3 +105,19 @@ select {color-scheme:dark}
 .short-text-object.exact-ready .short-text-line{visibility:hidden}
 
 .player .reveal-selection.picking{z-index:6}
+.preview-frame-tools{align-items:center;margin-block:5px;gap:5px}
+.preview-frame-tools #captureFrame{border-color:#a88de6;background:#3a2f55;color:#f0e6ff}
+.preview-frame-tools #editPrev,.preview-frame-tools #editNext{border-color:#7c699f}
+.image-reveal-stage{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:0;pointer-events:none;overflow:hidden}
+.image-reveal-stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:fill}
+.image-reveal-track .short-block{background:#426679;border-color:#7ea7c1}
+.image-reveal-track .short-block.selected{background:#4666a1;border-color:#c8d7ff}
+#imageRevealPicture{display:block;width:min(100%,200px);max-height:106px;object-fit:contain;background:#171923;border-radius:6px}
+#imageRevealPicture[hidden]{display:none}
+#studioSettings{width:min(760px,calc(100% - 24px));max-height:85vh;overflow:auto}
+#studioSettings details{padding:.55rem .65rem;border:1px solid var(--line);border-radius:8px;margin:.5rem 0}
+#studioSettings pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#studioSettings summary{cursor:pointer;color:#e3d7fa}
+.context-help{padding:1px 6px;border-radius:50%;font-size:.8rem;min-width:22px;min-height:22px;margin-inline:4px;color:#d6c0ff}
+
+.assistant-manual-image{width:100%;max-height:160px;object-fit:contain}

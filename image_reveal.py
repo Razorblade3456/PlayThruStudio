@@ -1,0 +1,163 @@
+"""Validate imported artwork and share its reveal composition across preview and export."""
+import base64
+import hashlib
+import math
+from pathlib import Path
+import re
+import uuid
+
+
+def asset(folder,key):
+    if not isinstance(key,str) or not re.fullmatch('[0-9a-f]{64}',key):
+        raise ValueError('Choose an imported image.')
+    path=folder/'image-reveals'/f'{key}.png'
+    if not path.is_file():raise ValueError('The imported image is missing. Replace it to continue.')
+    return path
+
+
+def read(raw):
+    import cv2 as cv
+    import numpy as np
+    image=cv.imdecode(np.frombuffer(raw,np.uint8),cv.IMREAD_UNCHANGED)
+    if image is None or image.dtype!=np.uint8 or image.size>40_000_000:
+        raise ValueError('Choose a readable PNG, JPG, or WebP image under 10 megapixels.')
+    if image.ndim==2:return cv.cvtColor(image,cv.COLOR_GRAY2BGRA)
+    if image.shape[2]==3:return cv.cvtColor(image,cv.COLOR_BGR2BGRA)
+    if image.shape[2]==4:return image
+    raise ValueError('Unsupported image colors.')
+
+
+def store(folder,data):
+    try:raw=base64.b64decode(data.get('image',''),validate=True)
+    except (ValueError,TypeError):raise ValueError('Choose a readable PNG, JPG, or WebP image.') from None
+    if not (raw.startswith((b'\x89PNG\r\n\x1a\n',b'\xff\xd8\xff')) or raw[:4]==b'RIFF' and raw[8:12]==b'WEBP'):
+        raise ValueError('Choose a PNG, JPG, or WebP image.')
+    key=hashlib.sha256(raw).hexdigest()
+    import cv2 as cv
+    image=read(raw)
+    if image.shape[0]*image.shape[1]>10_000_000:raise ValueError('Use an image under 10 megapixels.')
+    path=folder/'image-reveals'/f'{key}.png'
+    if not path.is_file():
+        path.parent.mkdir(parents=True,exist_ok=True)
+        temporary=path.with_name(f'{key}-{uuid.uuid4().hex}.partial')
+        try:
+            ok,png=cv.imencode('.png',image,[cv.IMWRITE_PNG_COMPRESSION,2])
+            if not ok:raise ValueError('Could not store the image.')
+            temporary.write_bytes(png.tobytes())
+            temporary.replace(path)
+        finally:temporary.unlink(missing_ok=True)
+    return {'asset':key}
+
+
+def number(row,name,default,low,high):
+    value=float(row.get(name,default))
+    if not math.isfinite(value) or not low<=value<=high:raise ValueError(f'Invalid Image Reveal {name}.')
+    return value
+
+
+def options(row):
+    fit=row.get('fit','fit')
+    if fit not in ('fit','fill'):raise ValueError('Choose Fit or Fill for Image Reveal.')
+    return dict(fit=fit,blur=row.get('blur') is True,x=number(row,'x',.5,0,1),
+                y=number(row,'y',.5,0,1),size=number(row,'size',1,.15,2.5))
+
+
+def canvas(folder,row,w,h):
+    import cv2 as cv
+    import numpy as np
+    image=read(asset(folder,row.get('asset')).read_bytes())
+    cfg=options(row)
+    ih,iw=image.shape[:2]
+    def place(target,mode,size,x,y):
+        factor=(max if mode=='fill' else min)(w/iw,h/ih)*size
+        rw,rh=max(1,round(iw*factor)),max(1,round(ih*factor))
+        left,top=round(w*x-rw/2),round(h*y-rh/2)
+        a,b,c,d=max(0,left),max(0,top),min(w,left+rw),min(h,top+rh)
+        if a>=c or b>=d:return
+        # Render the viewport directly, avoiding an oversized intermediate when filling.
+        m=np.array([[rw/iw,0,left-a],[0,rh/ih,top-b]],np.float64)
+        pixels=cv.warpAffine(image,m,(c-a,d-b),flags=cv.INTER_LINEAR)
+        alpha=pixels[:,:,3:4].astype(np.float32)/255
+        target[b:d,a:c]=pixels[:,:,:3]*alpha+target[b:d,a:c]*(1-alpha)
+    output=np.zeros((h,w,3),np.uint8)
+    if cfg['blur'] and h>w:
+        place(output,'fill',1,.5,.5)
+        small=cv.resize(output,(max(1,w//8),max(1,h//8)),interpolation=cv.INTER_AREA)
+        output=cv.resize(cv.GaussianBlur(small,(0,0),max(1,w/400)),(w,h))
+    place(output,cfg['fit'],cfg['size'],cfg['x'],cfg['y'])
+    return output
+
+
+def preview(folder,row):
+    import cv2 as cv
+    vertical=row.get('layout')=='vertical'
+    image=canvas(folder,row,360 if vertical else 640,640 if vertical else 360)
+    ok,encoded=cv.imencode('.jpg',image,[cv.IMWRITE_JPEG_QUALITY,91])
+    if not ok:raise ValueError('Could not display Image Reveal.')
+    return {'image':base64.b64encode(encoded).decode('ascii')}
+
+
+def plan(data,start,end,hold=0):
+    rows=data.get('image_reveals',[])
+    if not isinstance(rows,list) or len(rows)>12:raise ValueError('Use up to 12 image reveals.')
+    split=float((data.get('reveal') or {}).get('time',0))
+    def clock(t):
+        relative=t-start
+        return relative+(hold if relative>split else 0)
+    timed=[]
+    duration=end-start+hold
+    for row in rows:
+        if not isinstance(row,dict):raise ValueError('Invalid image reveal.')
+        a=number(row,'start',0,0,1e8);b=number(row,'end',0,0,1e8)
+        if b<=a:raise ValueError('Image Reveal must end after it starts.')
+        if b<=start or a>=end:continue
+        tail=row.get('tail') is True
+        fades=number(row,'fade',.5,0,5)
+        audio=row.get('audio','keep')
+        if audio not in ('keep','fade','mute'):raise ValueError('Choose how Image Reveal handles audio.')
+        left,right=clock(max(start,a)),clock(min(end,b))
+        fade=min(fades,(right-left)/(1 if tail else 2))
+        timed.append(dict(row=row,a=left,b=right,fade=fade,tail=tail,audio=audio))
+        if tail:duration=min(duration,right)
+    return [row for row in timed if row['a']<duration],duration
+
+
+def opacity_expression(row):
+    a,b,f=row['a'],row['b'],row['fade']
+    body='1'
+    if f:
+        body=f'clip((t-{a:.9f})/{f:.9f},0,1)'
+        if not row['tail']:body=f'min({body},clip(({b:.9f}-t)/{f:.9f},0,1))'
+    return f'if(between(t,{a:.9f},{b:.9f}),{body},0)'
+
+
+def audio_gain(rows):
+    parts=[]
+    for row in rows:
+        if row['audio']=='mute':parts.append(f"not(between(t,{row['a']:.9f},{row['b']:.9f}))")
+        if row['audio']=='fade':parts.append(f"(1-({opacity_expression(row)}))")
+    return '*'.join(parts)
+
+
+def filters(folder,work,rows,w,h,duration):
+    import cv2 as cv
+    result=[]
+    for i,row in enumerate(rows):
+        name=f'image-reveal-{i}.png'
+        if not cv.imwrite(str(Path(work)/name),canvas(folder,row['row'],w,h)):
+            raise ValueError('Could not prepare the Image Reveal for export.')
+        a,b,f=row['a'],row['b'],row['fade']
+        source=f'movie={name},format=rgba,tpad=stop_mode=clone:stop_duration={duration:.6f},setpts=PTS-STARTPTS'
+        if f:
+            source+=f',fade=t=in:st={a:.9f}:d={f:.9f}:alpha=1'
+            if not row['tail']:source+=f',fade=t=out:st={b-f:.9f}:d={f:.9f}:alpha=1'
+        result.append((source,f"overlay=eof_action=pass:enable='between(t,{a:.9f},{b:.9f})'"))
+    return result
+
+
+def graph(base,steps,suffix=''):
+    chain=[]
+    for i,(source,overlay) in enumerate(steps):
+        chain.append(f'{base}[irbase{i}];{source}[irimage{i}]')
+        base=f'[irbase{i}][irimage{i}]{overlay}'
+    return ';'.join([*chain,base+suffix])

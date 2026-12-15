@@ -71,7 +71,7 @@ def projects(folder,data):
         tmp=path.with_suffix('.partial')
         tmp.write_text(json.dumps(entries),encoding='utf8');tmp.replace(path)
     return entries
-def add_sound(args, data, duration, audio_index, effect_index):
+def add_sound(args, data, duration, audio_index, effect_index, dry_gain=""):
     """Apply the inserted silence and mix cues without extra media files."""
     reveal=data.get('reveal') or {}
     hold=freeze_seconds(reveal)
@@ -86,7 +86,7 @@ def add_sound(args, data, duration, audio_index, effect_index):
         if frequency is None:raise ValueError('Choose a supported sound effect.')
         cues.append(f"if(between(t,{start},{start+.18}),0.125*sin(2*PI*{frequency}*(t-{start}))*min(1,max(0,({start+.18}-t)/.14)),0)")
     placed=data.get('_sound_files',[])
-    if not cues and not placed and not (hold and audio_index):return
+    if not cues and not placed and not (audio_index and (hold or dry_gain)):return
     filters=[];mix=[];inputs=[]
     src=max(i for i,arg in enumerate(args) if arg=='-i')+2
     if cues:
@@ -117,8 +117,9 @@ def add_sound(args, data, duration, audio_index, effect_index):
                 filters.append(f'{dry}atrim=duration={original},adelay={round(hold*1000)}:all=1[held]')
             dry='[held]'
         volume=float(data.get('volume',1))
-        if mix:filters.append(f'{dry}volume={volume}[dry];[dry]{''.join(mix)}amix=inputs={1+len(mix)}:normalize=0[mixed]')
-        else:filters.append(f'{dry}volume={volume}[mixed]')
+        gain=f"volume='{volume}*({dry_gain})':eval=frame" if dry_gain else f'volume={volume}'
+        if mix:filters.append(f'{dry}{gain}[dry];[dry]{''.join(mix)}amix=inputs={1+len(mix)}:normalize=0[mixed]')
+        else:filters.append(f'{dry}{gain}[mixed]')
     elif mix:
         if '-an' in args:args.remove('-an')
         filters.append(f"{''.join(mix)}amix=inputs={len(mix)}:normalize=0[mixed]")
@@ -319,7 +320,7 @@ def remaining_ranges(spans,cuts,duration):
     return ranges
 
 
-def cut_export(studio,result,data,progress):
+def cut_export(studio,result,data,progress,cancel=None):
     """Join retained ranges from the rendered clip, preserving its effect timing."""
     path=Path(result['path'])
     temporary=path.with_suffix('.cuts.partial.mp4')
@@ -348,9 +349,14 @@ def cut_export(studio,result,data,progress):
         filters.append(f'{"".join(streams)}concat=n={len(spans)}:v=1:a={int(has_audio)}[video]'+('[audio]' if has_audio else ''))
         args=['-i',str(path),'-filter_complex_threads','2','-filter_complex',';'.join(filters),'-map','[video]','-c:v','libx264','-threads','4','-preset','fast','-crf','18']
         if has_audio:args+=['-map','[audio]','-c:a','aac','-b:a','256k']
-        studio.encode(args+['-movflags','+faststart'],temporary)
+        studio.encode(args+['-movflags','+faststart'],temporary,lambda _:studio.cleaner_export.check(cancel))
         checked=studio.probe(temporary)
-        if abs(checked['duration']-sum(b-a for a,b in spans))>.25:raise ValueError('Cut export duration could not be verified.')
+        durations=[b-a for a,b in spans]
+        if has_audio and not checked['audio']:raise ValueError('The retained clip lost its audio track.')
+        joins=[sum(durations[:i]) for i in range(1,len(durations))]
+        info=studio.cleaner_export.metadata(studio,temporary,cancel)
+        studio.cleaner_export.validate_output(studio,temporary,info,sum(durations),joins,cancel,.25)
+        studio.cleaner_export.check(cancel)
         temporary.replace(path)
         return {**result,'duration':checked['duration'],'size':path.stat().st_size}
     except Exception:

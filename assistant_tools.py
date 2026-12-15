@@ -1,5 +1,6 @@
 """Small, on-demand visual tasks for existing clips and selected ranges."""
 import base64
+import hashlib
 from collections import OrderedDict
 import json
 import math
@@ -7,10 +8,12 @@ import subprocess
 
 import ai_local
 import subtitles
+import references
 from ai_response import ServiceError
 from ai_worker import Cancelled
 
 CACHE=OrderedDict()
+KINDS=('thumbnail-ai','rank-ai','compare-ai','verify-match-ai')
 
 
 def check(cancel):
@@ -112,16 +115,16 @@ def evaluate(model,points,instruction,expected,cancel):
     check(cancel)
     keys=[str(i) for i in expected]
     fields={'type':'object','additionalProperties':False,'required':['score','category','reason'],'properties':{
-        'score':{'type':'number','minimum':1,'maximum':10},
-        'category':{'type':'string','maxLength':25},'reason':{'type':'string','maxLength':85}}}
+        'score':{'type':'number','enum':[i/2 for i in range(2,21)]},
+        'category':{'type':'string','maxLength':25},'reason':{'type':'string','maxLength':140}}}
     schema={'type':'object','additionalProperties':False,'required':keys,
             'properties':{key:fields for key in keys}}
     prompt=(instruction+' Keys are '+', '.join(keys)+'. Give every key one score from 1 to 10, '
-            'a short category, and a reason of at most 10 words. Return only JSON. No guesses about views.')
+            'a short category, and a reason of at most 18 words. Mention a strength and a limitation or uncertainty. Return only JSON. No guesses about views.')
     try:
         reply=ai_local.rpc('generate',dict(model=model,prompt=prompt,images=[contact(points)],stream=True,
             think=False,keep_alive='90s',format=schema,options=dict(temperature=0,num_predict=220,num_ctx=2048,num_batch=64)),
-            timeout=120,cancel=cancel)
+            timeout=240,cancel=cancel)
     except ServiceError as exc:
         check(cancel)
         raise ValueError('Local Ollama did not finish rating the images. Retry once the model is ready.') from exc
@@ -142,7 +145,7 @@ def evaluate(model,points,instruction,expected,cancel):
     raise ValueError('The local model returned incomplete ratings. Try a shorter selection.')
 
 
-def run(studio,source,data,kind,progress,cancel):
+def clip_inputs(studio,source,data):
     ranges=scopes(data,source['duration'])
     source_key=(str(source['path']),tuple(source['revision']))
     cut_spans=studio.cleaner_export.retained_ranges(source['duration'],data.get('cuts',[])) if data.get('cuts') else []
@@ -157,6 +160,31 @@ def run(studio,source,data,kind,progress,cancel):
         if isinstance(value,list) and len(value)==2:
             a,b=map(float,value)
             if 0<=a<b<=source['duration']+.005:cuts.append((a,b))
+    return ranges,source_key,cuts
+
+
+def compare_images(data):
+    import cv2 as cv
+    import numpy as np
+    entries=data.get('images')
+    if not isinstance(entries,list) or not 2<=len(entries)<=4:
+        raise ValueError('Select two to four screenshots.')
+    points=[];signatures=[]
+    for index,value in enumerate(entries,1):
+        try:raw=base64.b64decode(value,validate=True)
+        except (ValueError,TypeError):raise ValueError('Invalid screenshot.') from None
+        image=cv.imdecode(np.frombuffer(raw,np.uint8),cv.IMREAD_COLOR) if raw and len(raw)<=200_000 else None
+        if image is None or max(image.shape[:2])>512:
+            raise ValueError('Use the screenshot picker to prepare images for review.')
+        tone=cv.resize(image,(12,8),interpolation=cv.INTER_AREA).astype(np.float32)
+        if any(np.abs(tone-previous).mean()<5 for previous in signatures):continue
+        signatures.append(tone)
+        points.append((index,raw))
+    if len(points)<2:raise ValueError('Choose screenshots of two distinct moments.')
+    return points
+
+
+def run(studio,source,data,kind,progress,cancel):
     progress(2,'Checking installed local vision models')
     ai_local.require_packages(ai_local.VISION_PACKAGES)
     try:tags=ai_local.rpc('tags',timeout=5)['models']
@@ -167,6 +195,30 @@ def run(studio,source,data,kind,progress,cancel):
     model=next((name for name in (preferred,'qwen3-vl:2b-instruct','qwen3-vl:4b-instruct') if name in models),None)
     if model is None:raise ValueError('No configured vision model is installed in local Ollama.')
     digest=ai_local.local_model(model)
+    if kind=='compare-ai':
+        points=compare_images(data)
+        ids=[i for i,_ in points]
+        key=(kind,digest,tuple((i,hashlib.sha256(raw).digest()) for i,raw in points))
+        progress(45,'Comparing the selected screenshots')
+        ratings=cached(key,lambda:evaluate(model,[(str(i),raw) for i,raw in points],
+            'Compare these thumbnail candidates for composition, expression, lighting and subject clarity.',ids,cancel))
+        return dict(model=model,items=sorted([dict(index=i-1,**ratings[i]) for i in ids],key=lambda row:-row['score']))
+    if kind=='verify-match-ai':
+        at=float(data['time'])
+        if not 0<=at<source['duration']:raise ValueError('Choose a frame inside the recording.')
+        with references.database(studio.DATA) as db:
+            row=db.execute("SELECT thumb FROM refs WHERE id=? AND kind='negative'",(data.get('reference'),)).fetchone()
+        if not row:raise ValueError('The matching screen reference is no longer available.')
+        key=(kind,digest,str(source['path']),tuple(source['revision']),at,hashlib.sha256(row[0]).digest())
+        def verify():
+            raw=frame(studio,source,at,cancel)
+            if not raw:raise ValueError('Could not read the selected frame.')
+            progress(45,'Comparing the frame and screen reference')
+            return evaluate(model,[('Frame',raw),('Reference crop',row[0])],
+                'Give one visual match opinion for Frame versus Reference crop. Rate 1 for clearly different, 10 for very similar. Explain differences or uncertainty. Give no editing decision.',
+                [1],cancel)[1]
+        return dict(model=model,**cached(key,verify))
+    ranges,source_key,cuts=clip_inputs(studio,source,data)
     if kind=='thumbnail-ai':
         frames=cached(('thumbnail-frames',source_key,tuple(ranges),tuple(cuts)),
             lambda:candidates(studio,source,ranges,cuts,progress,cancel))

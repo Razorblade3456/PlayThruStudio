@@ -36,7 +36,7 @@
     if(busy||subtitleLoading||pending||dragging)return;
     const step=Math.max(.25,2**Math.floor(Math.log2(span/10)));
     const at=Math.round((origin+span*f)/step)*step,a=clamp(at,0,source.duration-.25);
-    if(cache.has(a)){images.push(cache.get(a));continue;}
+    if(cache.has(a)){const hit=cache.get(a);cache.delete(a);cache.set(a,hit);images.push(hit);continue;}
     const capture=api('subtitles/frame',{...s,start:a,end:Math.min(a+.25,source.duration),footage:'entire',frame_time:0,thumbnail:true});
     pending=capture;
     let r;

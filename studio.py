@@ -1,5 +1,8 @@
 """PlayThru Studio — local-only gameplay clip editor (Python 3.10+)."""
 from __future__ import annotations
+import git_updater
+import frame_steps
+import image_reveal
 import text_overlays
 import assistant_tools
 import activity
@@ -37,6 +40,9 @@ TOOLS = {}
 CREATE_FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 CHILDREN = set()
 STOPPING = threading.Event()
+UPDATE_LOCK = threading.Lock()
+UPDATE_PLAN = None
+UPDATE_JOB = None
 ACTIVE_JOB = None
 
 
@@ -344,8 +350,9 @@ def encode(args,path,on_time=lambda t:None,cwd=None,check_timestamps=False):
                                               text=True,encoding='utf-8',errors='replace') as p, p.stdout:
         for line in p.stdout:
             if line.startswith('out_time_us='):
-                try:on_time(float(line.split('=',1)[1])/1e6)
-                except ValueError:pass
+                try:elapsed=float(line.split('=',1)[1])/1e6
+                except ValueError:continue
+                on_time(elapsed)
         returncode=p.wait()
         if returncode or check_timestamps:
             err.seek(0)
@@ -379,7 +386,7 @@ def picture_zoom(vf,w,h,data):
     return vf
 
 
-def render(s,data,preview=False,progress=lambda *a:None):
+def render(s,data,preview=False,progress=lambda *a:None,cancel=None):
     start,end,layout,framing,audio=render_options(s,data); duration=end-start
     if preview: w,h=(540,960) if layout=='vertical' else (960,540)
     else: w,h=(1080,1920) if layout=='vertical' else (1920,1080)
@@ -398,33 +405,41 @@ def render(s,data,preview=False,progress=lambda *a:None):
     if not preview:
         vf=editor.reveal_filter(vf,w,h,data,duration)
         duration=editor.reveal_duration(data,duration)
+    reveals,output_duration=([],duration) if preview else image_reveal.plan(data,start,end,duration-clip_duration)
     folder=CACHE if preview else EXPORTS; folder.mkdir(parents=True,exist_ok=True)
     mid=uuid.uuid4().hex; name=re.sub(r'[^\w.-]+','_',Path(s['name']).stem,flags=re.ASCII).strip('._')[:60] or 'gameplay'
     final=folder/(f'preview_{mid}.mp4' if preview else f'{name}_{int(start):06d}_{layout}_{mid[:8]}.mp4')
     tmp=final.with_suffix('.partial.mp4')
-    args=['-ss',f'{start:.6f}','-i',str(s['path']),'-t',f'{duration:.6f}','-map',f"0:{s['video_index']}"]
+    args=['-ss',f'{start:.6f}','-i',str(s['path']),'-t',f'{output_duration:.6f}','-map',f"0:{s['video_index']}"]
     subtitle_doc=subtitles.project(DATA,s,start,end) if data.get('subtitle_enabled') is True else None
     burn=bool(subtitle_doc and subtitle_doc['words'])
-    if burn: vf+=',ass=captions.ass'
+    suffix=',ass=captions.ass' if burn else ''
     text=None if preview else text_overlays.script(data,w,h,start,end,duration-clip_duration)
-    if text:vf+=',ass=overlays.ass'
+    if text:suffix+=',ass=overlays.ass'
     if audio is None: args+=['-an']
     else: args+=['-map',f'0:{audio}','-c:a','aac','-b:a','192k' if preview else '256k','-ac','2']
     volume=float(data.get('volume',1))
     if not 0<=volume<=1:raise ValueError('Invalid audio volume.')
     if audio is not None and volume!=1:args+=['-af',f'volume={volume}']
-    args+=['-vf',vf,'-filter_threads','2','-c:v','libx264','-threads','4','-preset','ultrafast' if preview else 'fast','-crf','26' if preview else '18','-pix_fmt','yuv420p']
-    if not preview:editor.add_sound(args,data,duration,f'0:{audio}' if audio is not None else None,1)
+    args+=['-c:v','libx264','-threads','4','-preset','ultrafast' if preview else 'fast','-crf','26' if preview else '18','-pix_fmt','yuv420p']
+
     if preview: args+=['-r','30','-g','30']
     args+=['-movflags','+faststart']
     activity.stage('FFmpeg',f'Encoding {layout} {"preview" if preview else "export"} · {w} × {h}')
     progress(1,'Encoding preview' if preview else 'Encoding high-quality MP4')
     try:
-        with (tempfile.TemporaryDirectory(dir=folder) if burn or outline or text else contextlib.nullcontext()) as work:
+        with (tempfile.TemporaryDirectory(dir=folder) if burn or outline or text or reveals else contextlib.nullcontext()) as work:
             if text:(Path(work)/'overlays.ass').write_text(text,encoding='utf-8-sig')
             if outline:(Path(work)/'reveal.ass').write_text(outline,encoding='utf-8-sig')
             if burn: (Path(work)/'captions.ass').write_text(subtitles.ass(editor.timed_subtitles(subtitle_doc,data),w,h),encoding='utf-8-sig')
-            report=lambda t:progress(min(99,max(1,t/duration*100)), 'Encoding preview' if preview else 'Encoding high-quality MP4')
+            if reveals:
+                effects=image_reveal.filters(DATA,work,reveals,w,h,duration)
+                args[args.index('-map')+1]='[imageout]'
+                args+=['-filter_complex_threads','2','-filter_complex',
+                       image_reveal.graph(f"[0:{s['video_index']}]{vf}",effects,suffix+'[imageout]')]
+            else:args+=['-vf',vf+suffix,'-filter_threads','2']
+            if not preview:editor.add_sound(args,data,duration,f'0:{audio}' if audio is not None else None,1,image_reveal.audio_gain(reveals))
+            report=lambda t:progress(min(99,max(1,t/output_duration*100)), 'Encoding preview' if preview else 'Encoding high-quality MP4')
             if preview and data.get('quality') and os.name=='nt' and s['width']>=1920:
                 try:encode(['-hwaccel','d3d11va',*args],tmp,report,cwd=work)
                 except ValueError:
@@ -433,7 +448,14 @@ def render(s,data,preview=False,progress=lambda *a:None):
             else:encode(args,tmp,report,cwd=work)
         if not tmp.is_file() or tmp.stat().st_size==0: raise ValueError('FFmpeg produced no output.')
         actual=probe(tmp)
-        if (actual['width'],actual['height'])!=(w,h) or abs(actual['duration']-duration)>max(.25,2/max(s['fps'],1)) or (audio is not None and not actual['audio']): raise ValueError('Output verification failed.')
+        tolerance=max(.25,2/max(s['fps'],1))
+        if (actual['width'],actual['height'])!=(w,h) or abs(actual['duration']-output_duration)>tolerance or ((audio is not None or '[mixed]' in args) and not actual['audio']):
+            raise ValueError('Output dimensions, duration or audio could not be verified.')
+        if not preview:
+            progress(99,'Checking export playback')
+            info=cleaner_export.metadata(sys.modules[__name__],tmp,cancel)
+            cleaner_export.validate_output(sys.modules[__name__],tmp,info,output_duration,[],cancel,tolerance)
+        cleaner_export.check(cancel)
         tmp.replace(final)
     finally:
         if tmp.exists(): tmp.unlink()
@@ -453,7 +475,7 @@ def start_job(kind, data, previous=None):
         with LOCK:
             for jid,info in CLEANER_JOBS.items():
                 if info['request']==cleaner_request:return {'job':jid}
-    s=source_for(data.get('source'))
+    s=None if kind=='compare-ai' else source_for(data.get('source'))
     scopes=None
     if kind in ('ai','analyze'):
         scopes=data.get('_scopes') if '_scopes' in data else cinematics.scope(DATA,s,data.get('footage'))
@@ -467,8 +489,8 @@ def start_job(kind, data, previous=None):
         ai_local.require_packages(packages)
         audio=audio_for(s,data.get('audio'))
         cancel=threading.Event()
-    elif kind in ('thumbnail-ai','rank-ai'):
-        assistant_tools.scopes(data,s['duration'])
+    elif kind in assistant_tools.KINDS:
+        if kind in ('thumbnail-ai','rank-ai'):assistant_tools.scopes(data,s['duration'])
     elif kind=='analyze':
         try: seconds=int(data.get('seconds',45)); count=int(data.get('count',6))
         except (ValueError,TypeError): raise ValueError('Invalid scan settings.')
@@ -509,7 +531,7 @@ def start_job(kind, data, previous=None):
         jid=uuid.uuid4().hex
         monitor=activity.begin(jid)
         JOBS[jid]={'state':'running','progress':0,'message':'Starting'}
-        if kind in ('thumbnail-ai','rank-ai'):
+        if kind in assistant_tools.KINDS:
             ASSISTANT_JOB_HISTORY.append(jid)
             if len(ASSISTANT_JOB_HISTORY)>4:JOBS.pop(ASSISTANT_JOB_HISTORY.popleft(),None)
         if kind in ('cleaner','cleaner-export'):
@@ -532,10 +554,11 @@ def start_job(kind, data, previous=None):
                 old=AI_JOB_HISTORY.popleft()
                 JOBS.pop(old,None)
                 AI_REQUESTS.pop(old,None)
-    if kind in ('mascot','thumbnail-ai','rank-ai') or kind=='preview' and data.get('quality'):
+    if kind in ('export','mascot',*assistant_tools.KINDS) or kind=='preview' and data.get('quality'):
         cancel=threading.Event()
         with LOCK:CANCEL_AI[jid]=cancel
     def update(p,msg):
+        if kind in ('export','mascot') and cancel.is_set():raise ai_worker.Cancelled('Export cancelled.')
         if kind=='preview' and data.get('quality') and cancel.is_set():raise ai_worker.Cancelled('Preview cancelled.')
         monitor.update(p,msg)
         with LOCK: JOBS[jid].update(progress=round(p),message=msg)
@@ -556,17 +579,17 @@ def start_job(kind, data, previous=None):
             elif kind=='mascot':
                 import mascot
                 result=mascot.export(sys.modules[__name__],s,data,update,cancel)
-            elif kind in ('thumbnail-ai','rank-ai'):result=assistant_tools.run(sys.modules[__name__],s,data,kind,update,cancel)
+            elif kind in assistant_tools.KINDS:result=assistant_tools.run(sys.modules[__name__],s,data,kind,update,cancel)
             elif kind=='cleaner':result=references.cleaner(sys.modules[__name__],s,data,update,cancel=cancel)
             elif kind=='cleaner-export':result=cleaner_export.export(sys.modules[__name__],s,scopes,mode,update,cancel)
             elif kind=='cinematics':result=cinematics.detect(sys.modules[__name__],DATA,s,data,audio,update)
             elif kind=='combine':result=cinematics.combine(sys.modules[__name__],s,scopes,audio,update)
             elif kind=='subtitles': result=subtitles.generate(sys.modules[__name__],s,data,update)
-            elif kind!='analyze': result=render(s,data,kind=='preview',update)
+            elif kind!='analyze': result=render(s,data,kind=='preview',update,cancel if kind=='export' else None)
             elif prepared: result=references.scan(sys.modules[__name__],s,prepared,count,audio,update,scopes=scopes,seconds=seconds if 'seconds' in data else None)
             else:result=rank_signals(recording_signals(s,audio,update),s['duration'],seconds,count,audio,update,scopes)
             if kind in ('export','mascot') and data.get('cuts') and not (data.get('mascot') or {}).get('transparent'):
-                result=editor.cut_export(sys.modules[__name__],result,data,update)
+                result=editor.cut_export(sys.modules[__name__],result,data,update,cancel)
             if kind in ('ai','analyze') and data.get('natural_ending') and result.get('clips'):
                 editor.natural_endings(sys.modules[__name__],s,result['clips'],data.get('_scopes'),update)
             if result.get('analysis_error'):activity.emit('Python',result['analysis_error'],'warning')
@@ -635,7 +658,7 @@ class Handler(BaseHTTPRequestHandler):
         path=urlparse(self.path).path
         if path=='/':
             b=(ROOT/'web'/'index.html').read_text(encoding='utf-8').replace('__SESSION_TOKEN__',TOKEN).encode(); self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self' data:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"); self.end_headers(); self.wfile.write(b); return
-        if path in ('/style.css','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js','/cinematics.js','/mascot.js','/editor.js','/reveal.js','/editor-ui.js','/timeline-tools.js','/shorts-text.js','/assistant.js','/sounds.js','/negative.js'): return self.send_file(ROOT/'web'/path[1:])
+        if path in ('/style.css','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js','/cinematics.js','/mascot.js','/editor.js','/reveal.js','/editor-ui.js','/timeline-tools.js','/shorts-text.js','/image-reveal.js','/assistant.js','/settings.js','/sounds.js','/negative.js'): return self.send_file(ROOT/'web'/path[1:])
         if path.startswith('/sound-media/'):
             sound=path.rsplit('/',1)[-1]
             file=editor.sound_path(DATA,sound)
@@ -666,10 +689,20 @@ class Handler(BaseHTTPRequestHandler):
             if not row: return self.send_error(404)
             import base64
             return self.send_json({'image':base64.b64encode(row[0]).decode('ascii')})
+        if path=='/api/update-status':
+            report=DATA/'updates'/'status.json'
+            try:status=json.loads(report.read_text(encoding='utf-8')) if report.is_file() else None
+            except (OSError,ValueError):status=None
+            try:commit=git_updater.revision(ROOT)
+            except (ValueError,OSError,subprocess.SubprocessError):commit=''
+            last=DATA/'updates'/'last-check.json'
+            try:checked=json.loads(last.read_text(encoding='utf-8')) if last.is_file() else None
+            except (OSError,ValueError):checked=None
+            return self.send_json(dict(version=git_updater.VERSION,commit=commit,report=status,plan=UPDATE_PLAN,last=checked))
         if path=='/api/status':
             try: tool('ffmpeg'); tool('ffprobe'); ready=True; msg='FFmpeg ready'
             except ValueError as e: ready=False; msg=str(e)
-            return self.send_json({'ready':ready,'message':msg,'exports':str(EXPORTS),**python_status()})
+            return self.send_json({'ready':ready,'message':msg,'exports':str(EXPORTS),'version':git_updater.VERSION,**python_status()})
         match=re.fullmatch(r'/api/cleaner-(job|result)/([0-9a-f]{32})',path)
         if match:
             with LOCK:
@@ -697,7 +730,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host() or self.headers.get('X-Studio-Token')!=TOKEN: return self.send_error(403)
         try:
             n=int(self.headers.get('Content-Length',0))
-            if n<0 or n>(17*1024**2 if self.path in ('/api/library','/api/mascot','/api/mascot-library','/api/reference-test','/api/cleaner-calibrate','/api/editor-projects','/api/sound-library') else 1024**2 if self.path=='/api/subtitles/save' else 65536): raise ValueError('Request too large.')
+            if n<0 or n>(17*1024**2 if self.path in ('/api/library','/api/mascot','/api/mascot-library','/api/reference-test','/api/cleaner-calibrate','/api/editor-projects','/api/sound-library','/api/image-reveal-import') else 2*1024**2 if self.path in ('/api/subtitles/save','/api/compare-ai') else 65536): raise ValueError('Request too large.')
             data=json.loads(self.rfile.read(n) or b'{}'); path=urlparse(self.path).path
             if path=='/api/library':
                 with references.database(DATA) as db: result=references.change(db,data)
@@ -758,6 +791,12 @@ class Handler(BaseHTTPRequestHandler):
                     else:raise ValueError('Download approval required.')
                 finally:BUSY.release()
             elif path=='/api/import': result=import_source(data.get('path',''))
+            elif path=='/api/image-reveal-import':
+                result=image_reveal.store(DATA,data)
+            elif path=='/api/image-reveal-preview':
+                result=image_reveal.preview(DATA,data)
+            elif path=='/api/frame-step':
+                result=frame_steps.steps(sys.modules[__name__],source_for(data.get('source')),data)
             elif path=='/api/text-preview':
                 if not BUSY.acquire(blocking=False):raise ValueError('Text preview is available after the current job.')
                 try:result=text_overlays.preview(sys.modules[__name__],data)
@@ -766,7 +805,7 @@ class Handler(BaseHTTPRequestHandler):
                 result=save_frame(source_for(data.get('source')),data)
             elif path=='/api/pick':
                 p=pick_file(); result=import_source(p) if p else {'cancelled':True}
-            elif path in ('/api/analyze','/api/preview','/api/export','/api/ai','/api/subtitles','/api/cinematics','/api/combine','/api/mascot','/api/cleaner','/api/cleaner-export','/api/thumbnail-ai','/api/rank-ai'):
+            elif path in ('/api/analyze','/api/preview','/api/export','/api/ai','/api/subtitles','/api/cinematics','/api/combine','/api/mascot','/api/cleaner','/api/cleaner-export','/api/thumbnail-ai','/api/rank-ai','/api/compare-ai','/api/verify-match-ai'):
                 if path in ('/api/ai','/api/analyze'):data={key:value for key,value in data.items() if not key.startswith('_')}
                 result=start_job(path.rsplit('/',1)[-1],data)
             elif path=='/api/mascot-library':
@@ -781,13 +820,46 @@ class Handler(BaseHTTPRequestHandler):
             elif path=='/api/sound-library':
                 with LOCK:result=editor.sound_library(sys.modules[__name__],data)
             elif path=='/api/editor-projects':
-                with LOCK:result=editor.projects(DATA,data)
+                with LOCK:
+                    if 'edit' in data and STOPPING.is_set():raise ValueError('Studio is restarting. This edit could not be saved.')
+                    result=editor.projects(DATA,data)
             elif path=='/api/existing-preview':
                 result=editor.cached_preview(sys.modules[__name__],source_for(data.get('source')),data,lambda *_:None,existing_only=True)
             elif path=='/api/editor-window':
                 if not BUSY.acquire(blocking=False):raise ValueError('Timeline sampling is available after the current job.')
                 try:result=editor.window(sys.modules[__name__],source_for(data.get('source')),data)
                 finally:BUSY.release()
+            elif path=='/api/update-check':
+                global UPDATE_PLAN, UPDATE_JOB
+                if STOPPING.is_set() or not UPDATE_LOCK.acquire(blocking=False):
+                    raise ValueError('An update operation is already running.')
+                try:
+                    UPDATE_PLAN=None
+                    UPDATE_PLAN=git_updater.check_update(ROOT)
+                    folder=DATA/'updates'
+                    folder.mkdir(parents=True,exist_ok=True)
+                    git_updater.write_status(folder/'last-check.json',**UPDATE_PLAN)
+                    result=UPDATE_PLAN
+                finally:UPDATE_LOCK.release()
+            elif path=='/api/update-install':
+                if not UPDATE_LOCK.acquire(blocking=False):
+                    raise ValueError('Wait for the current update check.')
+                try:
+                    if not UPDATE_PLAN or data.get('commit')!=UPDATE_PLAN['after'] or not UPDATE_PLAN['available']:
+                        raise ValueError('Check for updates before installing.')
+                    if STOPPING.is_set() or not BUSY.acquire(blocking=False):
+                        raise ValueError('Wait for the current job to finish before updating.')
+                    try:
+                        with LOCK:
+                            UPDATE_JOB=git_updater.prepare(ROOT,DATA,UPDATE_PLAN,self.server.server_port)
+                            STOPPING.set()
+                    except Exception:
+                        BUSY.release()
+                        raise
+                    self.send_json({'restarting':True})
+                    threading.Thread(target=self.server.shutdown,daemon=True).start()
+                    return
+                finally:UPDATE_LOCK.release()
             elif path=='/api/shutdown':
                 STOPPING.set()
                 self.send_json({'closing':True})
@@ -816,8 +888,13 @@ def main():
     ap.add_argument('--port',type=int,default=0)
     ap.add_argument('--no-browser',action='store_true')
     ap.add_argument('--check-dependencies',action='store_true')
+    ap.add_argument('--check-core',action='store_true')
     args=ap.parse_args()
     status=python_status()
+    if args.check_core:
+        ai_local.require_packages(ai_local.VISION_PACKAGES)
+        tool('ffmpeg');tool('ffprobe')
+        return
     if args.check_dependencies:
         print('Python in use: '+status['python'])
         if status['missing']:print(status['dependency_message'],file=sys.stderr)
@@ -852,6 +929,8 @@ def main():
             if path.parent==CACHE and path.name.startswith('preview_'):
                 try:path.unlink(missing_ok=True)
                 except OSError:pass
+
+        if UPDATE_JOB is not None:(UPDATE_JOB/'ready').touch()
 
 if __name__=='__main__':
     sys.modules['studio']=sys.modules[__name__]

@@ -108,6 +108,17 @@ class CleanerExportTest(unittest.TestCase):
             precise.assert_not_called()
         self.assertEqual(set(out.glob('*.mp4')),existing)
 
+    def test_video_timestamp_failure_after_audio_retry_uses_precise_fallback(self):
+        first=ValueError('unsafe timestamps [aost#0:1/copy] Non-monotonic DTS')
+        second=ValueError('unsafe timestamps [vost#0:0/copy] Non-monotonic DTS')
+        with patch.object(cleaner_export,'copy_with_audio',side_effect=[first,second]) as copied:
+            result=self.remove([(2,4)],'fast')
+        self.assertEqual(copied.call_count,2)
+        self.assertIn('[vost',result['fallback'])
+        self.assertTrue(result['method'].startswith('Precise'))
+        self.assertAlmostEqual(result['duration'],10,delta=.09)
+        self.assertEqual(result['audio_tracks'],2)
+
     def test_fast_leading_and_trailing_cuts(self):
         frames=self.md5_frames(self.video)
         for cuts,expected,adjustment in (

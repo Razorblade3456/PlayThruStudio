@@ -1,0 +1,154 @@
+'use strict';
+(()=>{
+ const lessons=[
+ ['start','Getting Started','Open a gameplay recording and choose the job you want to do.',
+  'Use Import video or paste a recording path. Choose a reference profile for a game you have set up. Open Footage Cleaner for the whole recording or Highlight Finder for clips.',
+  'Use General Mode for highlights when you have no game profile.','If import fails, check Engine ready and confirm FFmpeg can read the file.'],
+ ['cleaner','Footage Cleaner','Find menus and loading screens in a long recording.',
+  'Select a profile and choose Scan unwanted footage. Click a result thumbnail and play through the boundary. Confirm Removal or Keep Footage. Use Export full recording when the cuts are ready.',
+  'Start with Balanced and Automatic. Review uncertain matches individually.','A match appears on the timeline before it becomes a confirmed removal. The export plan shows what will be cut.'],
+ ['library','Reference Library','Teach Studio which game screens to find or remove.',
+  'Open Reference Library, create or select a profile and upload a screenshot. Choose Screens to remove or Highlights to find. Use Advanced Settings to mark where to look.',
+  'Use distinctive details and test examples before changing thresholds.','For an animation, give its reference states the same name and mark details that stay visible.'],
+ ['highlights','Highlight Finder','Find clips worth reviewing in a recording.',
+  'Pick a clip length and scan. Click a result to preview it. Adjust the start and end if the moment needs more context.',
+  'Use General Mode for a first pass and select a game profile when it has useful highlight references.','If a profile has only screens to remove, use General Mode to find highlights.'],
+ ['preview','Video Preview','Watch a clip, step through source frames or check the unedited picture.',
+  'Use Play, the five-second skips and the frame buttons under the player. Generate Preview prepares the selected clip. Show Original lets you inspect the source.',
+  'Use a lower preview quality when the laptop struggles with playback.','If you are in clip mode and need an earlier frame, choose Full Recording first.'],
+ ['timeline','Timeline Editing','Find a precise edit point and adjust sections against the recording.',
+  'Scrub the filmstrip, then zoom around the playhead. Drag the ends of clip, text, image or removal blocks. Use the editor’s Undo to recover an edit.',
+  'Zoom in before making small timing adjustments.','Text, image and removal blocks use source timestamps. Use the readout to check the selected boundary.'],
+ ['thumbnail','Saving Thumbnails','Capture an original-resolution frame as a PNG.',
+  'Pause near the moment. Step forward or back one frame. Choose Save Current Frame, then Open Folder.',
+  'Use Show Original to judge foreground detail from the source.','For a clean frame, use Save Current Frame. Save Edited Frame captures the rendered preview when that button is available.'],
+ ['assistant','AI Content Assistant','Get a visual opinion on thumbnail choices, highlights and questionable Cleaner matches.',
+  'Use Find Best Thumbnails for a short range or Compare screenshots for your own images. Use Rank Highlights beside the results or Rate selected range under the preview. In Cleaner, choose AI Second Opinion for a result with a reference.',
+  'Start with a short clip or two or three screenshots. Keep a visual model installed in Ollama.','A cold model may take several minutes. Treat a rating as an opinion and verify any Cleaner cut yourself.'],
+ ['text','Text Editing','Put titles, captions or callouts over a Short.',
+  'Choose Add Text under the preview. Enter text and select a style. Drag or resize it in the preview and trim its block on the text track. Save style to reuse it.',
+  'Use the safe-area guide for vertical clips.','If text is invisible, move the playhead inside its timeline block or choose Entire clip.'],
+ ['subtitles','Subtitles','Generate, correct and style spoken captions.',
+  'Open Subtitles for the current clip. Select an available method and generate. Correct words and timings, choose a style and save the corrections.',
+  'Review captions before exporting, especially game names.','Captions are saved for the selected clip range. Reopen that range to find its corrections.'],
+ ['reveal','Reveal Effect','Guide attention to an area with zoom, an outline or a freeze.',
+  'Enable Reveal Effect. Select an area in the preview and set the start time. Adjust zoom and duration, then play through it.',
+  'Use a short freeze only when it adds time to read or inspect a detail.','A freeze adds time to the export. Review timed overlays on both sides of it.'],
+ ['image','Image Reveal','Fade from gameplay into an imported picture.',
+  'Choose Image Reveal, then Add image. Set the start with the playhead. Set fade, duration and audio. Drag its block to move it or pull either edge to trim it.',
+  'Start with Fit, a half-second fade and continued game audio. Try vertical background blur for wide images in a Short.','End clip with image stops the clip at that reveal’s end. Use Fade back to footage to continue.'],
+ ['mascot','Mascot Studio','Add an animated mascot or timed reaction.',
+  'Open Mascot Studio and pick a pose. Generate the preview, position the mascot and add an event at the playhead. Review before export.',
+  'Keep the mascot away from captions and important game UI.','Use normal export to keep the gameplay. The transparent option exports the mascot animation on its own.'],
+ ['sound','Sound Library','Import, audition and place sound effects.',
+  'Open Sound Library, import an audio file and audition it. Place it at the playhead and adjust its level.',
+  'Listen at normal volume after mixing sound with game audio.','If a cue lands outside the clip, move its timing or extend the clip.'],
+ ['export','Exporting Videos','Save a finished clip or the full cleaned recording.',
+  'For a Short, select framing and use Export selected clip. For the full recording, use the export box in Footage Cleaner and review the expected duration.',
+  'Use Fast Export for Cleaner and let Studio fall back when a cut needs precise encoding.','A Highlight Clip export follows the selected clip range. The Cleaner plan shows the expected full-recording duration.'],
+ ['updates','Updating PlayThru Studio','Receive application code changes from your tracked Git branch.',
+  'Open Settings and Updates. Check for updates and review the changes. Choose Download and Install Update, then Restart Application to confirm.',
+  'Finish current jobs and save edits before restarting.','If the checkout has local changes or diverged, resolve them in GitHub Desktop before checking again. A failed restart can use the previous commit’s recovery branch.'],
+ ['troubleshooting','Troubleshooting','Diagnose a stalled operation or an unexpected preview.',
+  'Open Live Activity Monitor for the current job. Review the latest message and elapsed time. Cancel if needed, then retry on a short range.',
+  'Use Fast Cleaner or a smaller scope when testing.','If the browser temporarily loses contact during Cleaner, wait for reconnect. If the source moved, import it again.']
+ ];
+ const settings=document.createElement('dialog');settings.id='studioSettings';
+ settings.innerHTML=`<header><h2>Settings</h2><button id="settingsClose" class="secondary">Close</button></header>
+ <details id="studioTutorials" open><summary>Tutorials</summary>
+ <label>Search tutorials<input id="tutorialSearch" type="search" placeholder="Try loading screen or frame"></label>
+ <div id="tutorialResults"></div></details>
+ <details id="studioUpdates"><summary>Updates</summary>
+ <p id="updateVersion"></p><p id="updateLast" class="hint"></p><pre id="updateNotes" hidden></pre>
+ <p id="updateMessage" role="status"></p>
+ <div class="cinema-tools"><button id="updateCheck">Check for Updates</button><button id="updateInstall" disabled>Download and Install Update</button><button id="updateRestart" hidden>Restart Application</button></div>
+ <label class="subtitle-toggle"><input id="updateNotify" type="checkbox"> Check automatically when Studio opens</label></details>`;
+ document.body.append(settings);
+ const open=document.createElement('button');open.className='secondary';open.textContent='⚙ Settings';
+ $('engine').after(open);
+ const list=$('tutorialResults');
+ function tutorials(selected=null){
+  const tokens=$('tutorialSearch').value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  list.replaceChildren();
+  for(const lesson of lessons){
+   if(!tokens.every(token=>lesson.slice(1).join(' ').toLowerCase().includes(token)))continue;
+   const [id,title,...paragraphs]=lesson;
+   const card=document.createElement('details');card.dataset.tutorial=id;card.open=id===selected;
+   const summary=document.createElement('summary');summary.textContent=title;card.append(summary);
+   for(const paragraph of paragraphs){const p=document.createElement('p');p.textContent=paragraph;card.append(p);}
+   list.append(card);
+  }
+  if(!list.childElementCount)list.textContent='No tutorials match that search.';
+ }
+ function showTutorial(id){
+  if(!settings.open){settings.showModal();load();}
+  $('studioTutorials').open=true;$('tutorialSearch').value='';tutorials(id);
+  list.querySelector('[data-tutorial="'+id+'"]')?.scrollIntoView({block:'nearest'});
+ }
+ for(const [target,id] of [['cleanerPanel','cleaner'],['libraryOpen','library'],['scan','highlights'],['preview','preview'],['captureFrame','thumbnail'],['subtitlePanel','subtitles'],['mascotStudio','mascot'],['cleanerExportBox','export'],['assistantRank','assistant'],['imageRevealImport','image']]){
+  const element=$(target);if(!element)continue;
+  const help=document.createElement('button');help.type='button';help.className='context-help';
+  help.textContent='?';help.setAttribute('aria-label',lessons.find(row=>row[0]===id)[1]+' tutorial');
+  help.onclick=event=>{event.preventDefault();event.stopPropagation();showTutorial(id);};
+  if(element.tagName==='DETAILS')element.querySelector('summary')?.append(help);
+  else element.after(help);
+ }
+ tutorials();$('tutorialSearch').oninput=()=>tutorials();
+ $('settingsClose').onclick=()=>settings.close();
+ open.onclick=()=>{settings.showModal();load();};
+ let plan=null,checking=false,armed=false,installing=false;
+ settings.addEventListener('cancel',event=>{if(installing)event.preventDefault();});
+ const shorten=value=>value?.slice(0,12)||'Unknown commit';
+ function describe(value){
+  plan=value;armed=false;
+  $('updateRestart').hidden=true;
+  $('updateInstall').disabled=!plan?.available||plan.dirty||busy;
+  $('updateLast').textContent=plan?'Last checked '+new Date(plan.checked*1000).toLocaleString()+' · Latest '+plan.latest+' · '+shorten(plan.after):'Updates have not been checked in this session.';
+  $('updateNotes').hidden=!plan?.notes;$('updateNotes').textContent=plan?.notes||'';
+  if(plan)$('updateMessage').textContent=plan.dirty?'Resolve local changes in GitHub Desktop before installing.'
+   :plan.diverged?'The histories diverged. Resolve the branch in GitHub Desktop.'
+   :plan.available?'A fast-forward update is available.':'This branch is current.';
+ }
+ async function load(){
+  try{
+   const info=await api('update-status');
+   $('updateVersion').textContent='Installed '+info.version+' · '+shorten(info.commit);
+   describe(info.plan);
+   if(!info.plan&&info.last)$('updateLast').textContent='Last checked '+new Date(info.last.checked*1000).toLocaleString()+' · Latest '+info.last.latest;
+   if(info.report)$('updateMessage').textContent=info.report.message+(info.report.backup?' · Recovery branch '+info.report.backup:'');
+  }catch(error){$('updateMessage').textContent=error.message;}
+ }
+ async function check(automatic=false){
+  if(checking||busy)return;
+  checking=true;$('updateCheck').disabled=true;$('updateInstall').disabled=true;
+  $('updateMessage').textContent='Checking the configured Git branch…';
+  try{
+   describe(await api('update-check',{}));
+   if(automatic&&plan?.available)notice('A Studio update is available in Settings.');
+  }catch(error){describe(null);$('updateMessage').textContent=error.message;}
+  finally{checking=false;$('updateCheck').disabled=false;}
+ }
+ $('updateCheck').onclick=()=>check();
+ $('updateInstall').onclick=()=>{
+  if(!plan?.available||busy)return;
+  armed=true;$('updateRestart').hidden=false;
+  $('updateMessage').textContent='Restart Application confirms the installation. Studio saves the current project before restarting.';
+ };
+ $('updateRestart').onclick=async()=>{
+  if(!armed||busy)return;
+  installing=true;busy=true;controls();$('settingsClose').disabled=true;$('updateRestart').disabled=true;
+  try{
+   await Promise.all([window.finishTimelineSampling?.(),window.finishTextSampling?.()]);
+   await window.flushStudioProject?.();
+   await api('update-install',{commit:plan.after});
+   $('updateMessage').textContent='Installing and verifying startup. Studio will open when it is ready.';
+  }catch(error){
+   installing=false;busy=false;controls();$('settingsClose').disabled=false;$('updateRestart').disabled=false;$('updateMessage').textContent=error.message;
+  }
+ };
+ try{
+  $('updateNotify').checked=localStorage.getItem('studio.update.notify')==='yes';
+  $('updateNotify').onchange=()=>localStorage.setItem('studio.update.notify',$('updateNotify').checked?'yes':'no');
+  if($('updateNotify').checked)setTimeout(()=>check(true),3500);
+ }catch{}
+})();

@@ -181,7 +181,7 @@ def copy_ranges(studio, source, streams, spans, work, target, progress, cancel):
         return attempt(transcode)
     except ValueError as exc:
         audio_failure=isinstance(exc,AudioError) or audio_diagnostic(str(exc))
-        timestamp_failure='unsafe timestamps' in str(exc)
+        timestamp_failure='unsafe timestamps' in str(exc) and '[vost' not in str(exc)
         if len(transcode)<len(audio) and (audio_failure or timestamp_failure):
             activity.emit('FFmpeg','Retrying the audio as AAC while copying the original video.','warning')
             target.unlink(missing_ok=True)
@@ -191,7 +191,7 @@ def copy_ranges(studio, source, streams, spans, work, target, progress, cancel):
             retry_tracks=(transcode|{track} if track in range(len(audio)) and track not in transcode else set(range(len(audio))))
             try:return attempt(retry_tracks)
             except ValueError as retry:
-                if audio_failure or audio_diagnostic(str(retry)):
+                if isinstance(retry,AudioError) or audio_diagnostic(str(retry)):
                     raise AudioError(f'Could not preserve playable audio. {retry}') from retry
                 raise
         if audio_failure:
@@ -379,12 +379,12 @@ def copy_recording(studio, source, original, target, progress, cancel):
     return info,bool(convert)
 
 
-def validate_output(studio,target,info,expected,joins,cancel):
+def validate_output(studio,target,info,expected,joins,cancel,tolerance=.15):
     video=next((s for s in info['streams'] if s['codec_type']=='video' and s.get('width',0)>0),None)
-    if video is None:raise ValueError('The cleaned recording has no usable video stream.')
+    if video is None:raise ValueError('The export has no usable video stream.')
     duration=float(info.get('format',{}).get('duration',0))
-    if not math.isfinite(duration) or abs(duration-expected)>.15:
-        raise ValueError(f'Expected {expected:.3f} seconds, but the cleaned recording contains {duration:.3f} seconds.')
+    if not math.isfinite(duration) or abs(duration-expected)>tolerance:
+        raise ValueError(f'Expected {expected:.3f} seconds, but the export contains {duration:.3f} seconds.')
     # Decode short outputs in full and check the start, each join and the
     # tail of long outputs. Stream copy additionally verifies packet identity.
     windows=[(0,duration)] if duration<=20 else [(0,.75),*((max(0,j-.35),.85) for j in joins),(max(0,duration-.85),.85)]
@@ -395,7 +395,7 @@ def validate_output(studio,target,info,expected,joins,cancel):
               '-af','asetpts=N/SR/TB',
               '-abort_on','empty_output','-f','null','-']
         try:capture(studio,args,cancel,strict=True)
-        except ValueError as exc:raise ValueError(f'The cleaned recording failed playback verification near {start:.3f} seconds. {exc}') from exc
+        except ValueError as exc:raise ValueError(f'The export failed playback verification near {start:.3f} seconds. {exc}') from exc
 
 
 def export(studio,source,spans,mode,progress,cancel=None):

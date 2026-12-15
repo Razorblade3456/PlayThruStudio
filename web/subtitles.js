@@ -172,6 +172,12 @@ $('subtitleStyleSave').onclick=async()=>{
 $('subtitleSave').onclick=async()=>{
   try{await saveSubtitles(settings());}catch(e){subtitleMessage(e.message);}
 };
+window.flushSubtitlesForRestart=async()=>{
+ if(pendingSubtitleSave)await pendingSubtitleSave;
+ if(subtitleDoc&&subtitleKey===clipSubtitleKey(settings())){
+  await saveSubtitles(settings());
+ }
+};
 async function prepareSubtitleExport(s){
   if(!$('subtitleEnabled').checked)return false;
   await saveSubtitles(s);

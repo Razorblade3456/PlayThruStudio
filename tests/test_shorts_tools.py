@@ -90,6 +90,24 @@ class ShortsToolsTest(unittest.TestCase):
         self.assertIn('0:00:01.40,0:00:02.10',document)
         self.assertIn(r'\fad(150,0)',document)
 
+    def test_manual_comparison_deduplicates_and_uses_no_source(self):
+        entries=[]
+        for color in [(0,0,255),(0,0,255),(255,0,0)]:
+            image=np.full((96,144,3),color,np.uint8)
+            _,raw=cv2.imencode('.jpg',image)
+            entries.append(base64.b64encode(raw).decode())
+        assistant_tools.CACHE.clear()
+        model='qwen3-vl:2b-instruct'
+        def evaluate(_model,points,_prompt,expected,_cancel):
+            self.assertEqual([label for label,_ in points],['1','3'])
+            return {i:dict(score=5+i,category='Color',reason='Clear contrast.') for i in expected}
+        with patch.multiple(studio,DATA=self.root),patch('assistant_tools.ai_local.rpc',return_value={'models':[{'name':model}]}),patch('assistant_tools.ai_local.local_model',return_value='digest'),patch('assistant_tools.evaluate',side_effect=evaluate) as review:
+            data=dict(images=entries)
+            result=assistant_tools.run(studio,None,data,'compare-ai',lambda *_:None,threading.Event())
+            self.assertEqual([row['index'] for row in result['items']],[2,0])
+            self.assertEqual(assistant_tools.run(studio,None,data,'compare-ai',lambda *_:None,threading.Event()),result)
+            self.assertEqual(review.call_count,1)
+
     def test_rank_uses_only_existing_clip_frames_and_caches(self):
         events=[]
         model='qwen3-vl:2b-instruct'

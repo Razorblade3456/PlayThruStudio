@@ -413,6 +413,18 @@
     }
     referenceImages.get(region.reference).then(url=>{if(url)ref.src=url;});
    }
+   if(region.reference){
+    const opinion=document.createElement('button');opinion.type='button';opinion.textContent='AI Second Opinion';opinion.title='Compare this frame with its reference. Review the cut yourself.'
+    const result=document.createElement('small');result.setAttribute('role','status');result.textContent=region.aiOpinion||'';
+    opinion.onclick=()=>{
+     const time=region.start+(region.end-region.start)/2;
+     job('verify-match-ai',{source:source.id,time,reference:region.reference},rating=>{
+      region.aiOpinion=rating.score.toFixed(1)+' / 10 visual similarity · '+rating.reason;
+      result.textContent=region.aiOpinion;
+     });
+    };
+    row.append(opinion,result);
+   }
    const go=document.createElement('button');go.textContent=region.label;go.className='cleaner-match-jump';
    go.onclick=()=>selectMatch(region,go);
    const after=document.createElement('button');after.textContent='After section';after.onclick=()=>review(region.end);

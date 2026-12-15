@@ -13,3 +13,16 @@ model.bin
 /cache/
 /exports/
 /release/
+/_update_backups/
+/image-reveals/
+/screenshots/
+/sounds/
+/ai/
+/projects/
+/models/
+/recordings/
+/reference-images/
+/sound-library/
+*.sqlite
+*.sqlite3
+*.db
