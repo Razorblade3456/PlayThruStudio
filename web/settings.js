@@ -17,7 +17,7 @@
   'Use Play, the five-second skips and the frame buttons under the player. Generate Preview prepares the selected clip. Show Original lets you inspect the source.',
   'Use a lower preview quality when the laptop struggles with playback.','If you are in clip mode and need an earlier frame, choose Full Recording first.'],
  ['timeline','Timeline Editing','Find a precise edit point and adjust sections against the recording.',
-  'Scrub or zoom the filmstrip, then drag the clip edges to trim. Split twice, select the middle segment, and choose Delete Section. Use Undo or Redo to change your decision.',
+  'Click the filmstrip or drag its white playhead to seek. Zoom in for frame-accurate positioning. Drag a clip edge to trim. Split twice, select the middle segment, and choose Delete Section.',
   'Space plays or pauses. Left and Right step a frame. S splits, Delete removes the selected segment, I and O set the range, and Ctrl+Z or Ctrl+Shift+Z undo or redo.','Ripple Delete closes the gap. Switch it off to see the source gap. For a softer cut, pick its Join and choose Fade to black. Text, images and effects keep their source timing.'],
  ['thumbnail','Saving Thumbnails','Capture an original-resolution frame as a PNG.',
   'Pause near the moment. Step forward or back one frame. Choose Save Current Frame, then Open Folder.',
@@ -55,6 +55,7 @@
  ];
  const settings=document.createElement('dialog');settings.id='studioSettings';
  settings.innerHTML=`<header><h2>Settings</h2><button id="settingsClose" class="secondary">Close</button></header>
+ <label class="appearance-setting">Appearance<select id="studioTheme"><option value="arcade">Retro Arcade</option><option value="classic">Classic Dark</option></select></label>
  <details id="studioTutorials" open><summary>Tutorials</summary>
  <label>Search tutorials<input id="tutorialSearch" type="search" placeholder="Try loading screen or frame"></label>
  <div id="tutorialResults"></div></details>
@@ -64,6 +65,8 @@
  <div class="cinema-tools"><button id="updateCheck">Check for Updates</button><button id="updateInstall" disabled>Download and Install Update</button><button id="updateRestart" hidden>Restart Application</button></div>
  <label class="subtitle-toggle"><input id="updateNotify" type="checkbox"> Check automatically when Studio opens</label></details>`;
  document.body.append(settings);
+ $('studioTheme').value=document.documentElement.dataset.theme;
+ $('studioTheme').onchange=event=>window.setStudioTheme(event.target.value);
  const open=document.createElement('button');open.className='secondary';open.textContent='⚙ Settings';
  $('engine').after(open);
  const list=$('tutorialResults');

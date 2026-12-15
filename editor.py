@@ -153,9 +153,9 @@ def reveal_options(data,duration):
     x,y,w,h=map(float,r['rect'])
     start,length,zoom=map(float,(r['time'],r['duration'],r['zoom']))
     if not (0<=x<x+w<=1.000001 and 0<=y<y+h<=1.000001 and
-            0<=start<duration and .25<=length<=10 and 1<=zoom<=3):
+            0<=start<duration and .25<=length<=10 and math.isfinite(zoom) and zoom>=1):
         raise ValueError('Select a valid reveal area and time inside the clip.')
-    return r,x,y,w,h,start,length,zoom
+    return r,x,y,w,h,start,length,min(zoom,3)
 
 
 def reveal_duration(data,duration):

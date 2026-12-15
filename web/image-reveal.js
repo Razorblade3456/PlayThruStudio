@@ -22,7 +22,7 @@
   </div>
   <button id="imageRevealHere" class="secondary">Start at playhead</button>
   <details><summary>Size and position</summary><div class="short-fields">
-   <label>Size (%)<input data-reveal="size" type="number" min="15" max="250" step="1"></label>
+   <label>Image zoom (%)<input data-reveal="size" type="number" min="15" max="300" step="1"></label>
    <label>Horizontal position (%)<input data-reveal="x" type="number" min="0" max="100" step="1"></label>
    <label>Vertical position (%)<input data-reveal="y" type="number" min="0" max="100" step="1"></label>
   </div><label class="subtitle-toggle"><input data-reveal="blur" type="checkbox"> Blur background in vertical videos</label></details>
@@ -123,6 +123,7 @@
  };
  for(const input of inputs)input.onchange=()=>{
   const item=current(),field=input.dataset.reveal;
+  if(field==='size'&&input.valueAsNumber>300)input.value=300;
   if(!item||!input.validity.valid){read();return;}
   if(field==='duration'){
    const end=Math.min(source.duration,item.start+input.valueAsNumber);
@@ -239,7 +240,11 @@
  window.imageReveals=()=>structuredClone(layers);
  window.imageRevealEnd=clipEnd;
  $('blurStrength').addEventListener('change',paint);
- window.restoreImageReveals=value=>{layers=Array.isArray(value)?value.map(item=>({...item,blur:item.blurChoice?item.blur:true})):[];selected=layers[0]?.id??null;read();paint();};
+ window.restoreImageReveals=value=>{
+  layers=Array.isArray(value)?value.map(item=>({...item,size:clamp(Number(item.size)||1,.15,3),
+   blur:item.blurChoice?item.blur:true})):[];
+  selected=layers[0]?.id??null;read();paint();
+ };
  window.drawImageRevealTrack=draw;
  window.paintImageReveal=paint;
  window.tickImageReveal=tick;

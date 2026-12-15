@@ -34,10 +34,10 @@
  window.revealConfig=()=>{const r=draft();return r.on&&r.rect&&r.time>=0&&r.time<settingsDuration()&&r.duration>=.25&&r.duration<=10&&(!r.freeze||(r.freeze_duration>=.25&&r.freeze_duration<=10))&&r.zoom>=1&&r.zoom<=3?r:null;};
  function settingsDuration(){return parse($('end').value)-parse($('start').value);}
  function here(){$('revealTime').value=Math.min(Math.max(0,settingsDuration()-.01),relativeClock()).toFixed(2);}
- function changed(){ $('revealFields').hidden=!$('revealOn').checked;$('freezeField').hidden=!$('revealFreeze').checked;paint();tracks();checkpoint(); }
+ function changed(){ if($('revealZoom').valueAsNumber>3)$('revealZoom').value=3;$('revealFields').hidden=!$('revealOn').checked;$('freezeField').hidden=!$('revealFreeze').checked;paint();tracks();checkpoint(); }
  window.restoreReveal=r=>{
   r??={};rect=r.rect??null;anchor=r.anchor??null;picking=false;window.cancelRevealHold();
-  for(const [id,key,fallback] of [['Time','time',0],['Length','duration',2],['Hold','freeze_duration',2],['Zoom','zoom',1.25],['Color','outline_color','#ffdf91'],['Width','outline_width',.3],['Round','outline_rounding',0],['Sound','sound','']])$('reveal'+id).value=r[key]??fallback;
+  for(const [id,key,fallback] of [['Time','time',0],['Length','duration',2],['Hold','freeze_duration',2],['Zoom','zoom',1.25],['Color','outline_color','#ffdf91'],['Width','outline_width',.3],['Round','outline_rounding',0],['Sound','sound','']])$('reveal'+id).value=id==='Zoom'?clamp(Number(r.zoom)||fallback,1,3):r[key]??fallback;
   for(const [id,key,fallback] of [['On','on',false],['Outline','outline',true],['Reaction','reaction',true],['Freeze','freeze',false]])$('reveal'+id).checked=r[key]??fallback;
   changed();
  };

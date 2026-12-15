@@ -8,7 +8,7 @@ import subprocess
 def steps(studio,source,data):
     at=float(data.get('time',0));direction=data.get('direction')
     lower=float(data.get('lower',0));upper=float(data.get('upper',source['duration']))
-    if direction not in (-1,1) or not 0<=lower<=at<=upper<=source['duration']+.001:
+    if direction not in (-1,0,1) or not 0<=lower<=at<=upper<=source['duration']+.001:
         raise ValueError('Choose a time inside the recording.')
     start=max(0,at-2);stop=min(source['duration'],at+2)
     args=[studio.tool('ffprobe'),'-v','error','-select_streams',str(source['video_index']),

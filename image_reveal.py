@@ -58,8 +58,10 @@ def number(row,name,default,low,high):
 def options(row):
     fit=row.get('fit','fit')
     if fit not in ('fit','fill'):raise ValueError('Choose Fit or Fill for Image Reveal.')
+    size=float(row.get('size',1))
+    if not math.isfinite(size) or size<.15:raise ValueError('Invalid Image Reveal size.')
     return dict(fit=fit,blur=row.get('blur',True) is True,x=number(row,'x',.5,0,1),
-                y=number(row,'y',.5,0,1),size=number(row,'size',1,.15,2.5))
+                y=number(row,'y',.5,0,1),size=min(size,3))
 
 
 def canvas(folder,row,w,h):

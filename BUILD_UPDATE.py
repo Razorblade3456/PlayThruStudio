@@ -18,7 +18,7 @@ APP = ('VERSION.txt', 'assistant_tools.py', 'cleaner_export.py', 'frame_steps.py
 def stage(directory):
     directory.mkdir(parents=True)
     app_files = [ROOT / name for name in APP]
-    app_files.extend(sorted(p for p in (ROOT / 'web').iterdir() if p.suffix in {'.js', '.css', '.html'}))
+    app_files.extend(sorted(p for p in (ROOT / 'web').iterdir() if p.suffix in {'.js', '.css', '.html', '.woff'}))
     app_files.extend(sorted((ROOT / 'tests').glob('*.py')))
     files = []
     for source in app_files:

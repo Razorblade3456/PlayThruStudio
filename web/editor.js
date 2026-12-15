@@ -129,12 +129,42 @@ editVideo.addEventListener('error',()=>{if(direct&&source&&valid()&&!busy){$('ed
 $('editSpeed').onchange=()=>editVideo.playbackRate=+$('editSpeed').value;
 $('editFull').onclick=()=>document.fullscreenElement?document.exitFullscreen():editPlayer.requestFullscreen();
 let stepQueue=Promise.resolve(),frameWindow=null,frameTime=null;
+let timelineSeekRevision=0,frameProbeRevision=0;
+function sourceFrameAt(at){
+ const [lower,upper]=bounds(),w=frameWindow;
+ if(w?.recording!==source||w.lower!==lower||w.upper!==upper||at<w.from_time||at>w.until)return;
+ return w.frames.findLast(t=>t<=at+.000003);
+}
+function seekTimeline(t,precise=false,resolveFrame=false){
+ ++timelineSeekRevision;
+ const revision=++frameProbeRevision,recording=source;
+ if(!recording)return;
+ t=Math.max(0,Math.min(recording.duration,t));
+ if(t<bounds()[0]||t>bounds()[1]){
+  scope(false);
+  nativePlayback(t,false,true);
+ }else if(!direct&&(t<bakedStart||t>=proxyEnd-.001||precise)){
+  nativePlayback(t,false,true);
+ }else seekAbsolute((precise?sourceFrameAt(t)??t:t)+.000004);
+ frameTime=precise?sourceFrameAt(t)??null:null;
+ if(!precise||!resolveFrame||frameTime!==null)return;
+ const [lower,upper]=bounds();
+ api('frame-step',{source:recording.id,time:bounded(t),direction:0,lower,upper}).then(result=>{
+  if(revision!==frameProbeRevision||source!==recording||!editVideo.paused||Math.abs(timelineClock()-t)>.01)return;
+  frameWindow={...result,recording,lower,upper};
+  seekAbsolute(result.time+.000004);
+  frameTime=result.time;
+  window.updateFilmstripHead?.();
+ }).catch(()=>{}); // Native seeking remains available if probing an exact frame fails.
+}
 function step(direction){
  if(!source||editVideo.hidden)return;
  const recording=source;
+ ++frameProbeRevision;
+ const revision=timelineSeekRevision;
  editVideo.pause();
  stepQueue=stepQueue.catch(()=>{}).then(async()=>{
-  if(source!==recording)return;
+  if(source!==recording||revision!==timelineSeekRevision)return;
   const at=frameTime??timelineClock(),[lower,upper]=bounds();
   let time;
   if(frameWindow?.recording===recording&&frameWindow.lower===lower&&frameWindow.upper===upper
@@ -144,7 +174,7 @@ function step(direction){
    time=frames[Math.max(0,Math.min(frames.length-1,index+direction))];
   }else{
    const result=await api('frame-step',{source:recording.id,time:bounded(at),direction,lower,upper});
-   if(source!==recording||!editVideo.paused||Math.abs(timelineClock()-at)>.002)return;
+   if(source!==recording||revision!==timelineSeekRevision||!editVideo.paused||Math.abs(timelineClock()-at)>.002)return;
    frameWindow={...result,recording,lower,upper};time=result.time;
   }
   if(time===undefined)return;

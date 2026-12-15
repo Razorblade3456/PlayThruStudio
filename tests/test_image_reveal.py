@@ -121,6 +121,34 @@ class ImageRevealTest(unittest.TestCase):
         self.assertEqual(landscape.shape[:2],(360,640))
         self.assertGreater(landscape[180,320,1],220)
 
+    def test_legacy_reveal_zoom_clamps_in_preview_and_vertical_export(self):
+        image=np.zeros((100,160,3),np.uint8)
+        image[:,:80]=(0,0,235)
+        image[:,80:]=(0,235,0)
+        _,encoded=cv2.imencode('.png',image)
+        asset=image_reveal.store(self.root,{'image':base64.b64encode(encoded).decode()})['asset']
+        layer=dict(asset=asset,start=.5,end=1.8,fade=.15,fit='fit',x=.64,y=.48,size=3)
+        legacy={**layer,'size':8}
+        for layout,width,height in [('vertical',360,640),('horizontal',640,360)]:
+            self.assertEqual(image_reveal.preview(self.root,{**layer,'layout':layout}),
+                             image_reveal.preview(self.root,{**legacy,'layout':layout}))
+            full=image_reveal.canvas(self.root,layer,width,height)
+            normal=image_reveal.canvas(self.root,{**layer,'size':1},width,height)
+            self.assertFalse(np.array_equal(full,normal))
+        focal=dict(time=.2,duration=.75,rect=[.45,.4,.2,.2],zoom=7,outline=False)
+        self.assertEqual(editor.reveal_options({'reveal':focal},2)[-1],3)
+        result=studio.render(self.source,dict(start=0,end=2,layout='vertical',framing='blur',
+                                               audio=1,image_reveals=[legacy],reveal=focal))
+        self.assertAlmostEqual(result['duration'],2,delta=.05)
+        self.assertTrue(studio.probe(result['path'])['audio'])
+        raw=studio.run_cmd(self.ff+['-ss','1.2','-i',result['path'],'-frames:v','1','-c:v','png','-f','image2pipe','-'],
+                           check=True,capture_output=True).stdout
+        export=cv2.imdecode(np.frombuffer(raw,np.uint8),cv2.IMREAD_COLOR)
+        self.assertEqual(export.shape[:2],(1920,1080))
+        expected=image_reveal.canvas(self.root,{**legacy,'blur_strength':15},1080,1920)
+        for x,y in [(120,60),(210,950),(880,950)]:
+            self.assertLess(np.abs(export[y,x].astype(int)-expected[y,x]).max(),10)
+
     def test_manual_keyframe_cut_copies_original_frames(self):
         path=self.root/'keyframes.mp4'
         studio.run_cmd(self.ff+['-f','lavfi','-i','color=blue:s=1920x1080:r=12:d=4',
@@ -159,6 +187,7 @@ class ImageRevealTest(unittest.TestCase):
             '-vf',"select='eq(n,0)+eq(n,1)+eq(n,4)+eq(n,9)+eq(n,11)'",'-fps_mode','vfr','-c:v','libx264',str(path)],check=True)
         source=studio.source_for(studio.import_source(path)['id'])
         self.assertAlmostEqual(frame_steps.steps(studio,source,dict(time=.1,direction=1))['time'],.4)
+        self.assertAlmostEqual(frame_steps.steps(studio,source,dict(time=.48,direction=0))['time'],.4)
         self.assertAlmostEqual(frame_steps.steps(studio,source,dict(time=.48,direction=-1))['time'],.1)
         self.assertAlmostEqual(frame_steps.steps(studio,source,dict(time=.4,direction=-1))['time'],.1)
         shot=studio.save_frame(source,dict(time=.4))

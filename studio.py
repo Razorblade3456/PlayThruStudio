@@ -665,7 +665,7 @@ class Handler(BaseHTTPRequestHandler):
         path=urlparse(self.path).path
         if path=='/':
             b=(ROOT/'web'/'index.html').read_text(encoding='utf-8').replace('__SESSION_TOKEN__',TOKEN).encode(); self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self' data:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"); self.end_headers(); self.wfile.write(b); return
-        if path in ('/style.css','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js','/cinematics.js','/mascot.js','/editor.js','/reveal.js','/editor-ui.js','/timeline-tools.js','/segments.js','/shorts-text.js','/image-reveal.js','/assistant.js','/settings.js','/sounds.js','/negative.js'): return self.send_file(ROOT/'web'/path[1:])
+        if path in ('/style.css','/theme.css','/theme.js','/arcade.woff','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js','/cinematics.js','/mascot.js','/editor.js','/reveal.js','/editor-ui.js','/timeline-tools.js','/segments.js','/shorts-text.js','/image-reveal.js','/assistant.js','/settings.js','/sounds.js','/negative.js'): return self.send_file(ROOT/'web'/path[1:])
         if path.startswith('/sound-media/'):
             sound=path.rsplit('/',1)[-1]
             file=editor.sound_path(DATA,sound)
