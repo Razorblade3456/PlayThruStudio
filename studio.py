@@ -373,7 +373,8 @@ def render_options(s, data):
     except (KeyError,ValueError,TypeError): raise ValueError('Enter valid start and end times.')
     if not all(map(math.isfinite,(start,end))) or start<0 or end> s['duration']+.005 or end<=start or end-start<.25: raise ValueError('Clip must be at least 0.25 seconds and within the recording.')
     end=min(end,s['duration'])
-    if end-start>300 and data.get('cinematic_preview') is not True: raise ValueError('Clips can be up to 5 minutes. Use the Cinematics panel for longer regions.')
+    if end-start>300 and data.get('cinematic_preview') is not True and data.get('manual_edit') is not True:
+        raise ValueError('Choose a manual edit for ranges longer than 5 minutes.')
     layout=data.get('layout','horizontal'); framing=data.get('framing','fit')
     if layout not in ('horizontal','vertical') or framing not in ('fit','crop','blur'): raise ValueError('Invalid framing.')
     return start,end,layout,framing,audio_for(s,data.get('audio'))
@@ -409,6 +410,11 @@ def render(s,data,preview=False,progress=lambda *a:None,cancel=None):
     folder=CACHE if preview else EXPORTS; folder.mkdir(parents=True,exist_ok=True)
     mid=uuid.uuid4().hex; name=re.sub(r'[^\w.-]+','_',Path(s['name']).stem,flags=re.ASCII).strip('._')[:60] or 'gameplay'
     final=folder/(f'preview_{mid}.mp4' if preview else f'{name}_{int(start):06d}_{layout}_{mid[:8]}.mp4')
+    if not preview and (data.get('manual_edit') or data.get('manual_cuts')):
+        copied=editor.copy_manual_edit(sys.modules[__name__],s,data,start,end,w,h,audio,final,progress,cancel)
+        if copied:
+            with LOCK:MEDIA[mid]=final
+            return dict(media=mid,name=final.name,path=str(final),duration=copied,size=final.stat().st_size,layout=layout,manual_joined=True)
     tmp=final.with_suffix('.partial.mp4')
     args=['-ss',f'{start:.6f}','-i',str(s['path']),'-t',f'{output_duration:.6f}','-map',f"0:{s['video_index']}"]
     subtitle_doc=subtitles.project(DATA,s,start,end) if data.get('subtitle_enabled') is True else None
@@ -521,6 +527,7 @@ def start_job(kind, data, previous=None):
         start,end,*_=render_options(s,data)
         if not data.get('cinematic_preview'):enforce_footage(s,data,start,end)
         if kind=='subtitles':
+            if end-start>300:raise ValueError('Generate subtitles in ranges up to 5 minutes.')
             if data.get('method')=='ocr':ai_local.require_packages(ai_local.VISION_PACKAGES)
             elif data.get('method')=='whisper':ai_local.require_packages(ai_local.WHISPER_PACKAGES)
     with LOCK:
@@ -588,7 +595,7 @@ def start_job(kind, data, previous=None):
             elif kind!='analyze': result=render(s,data,kind=='preview',update,cancel if kind=='export' else None)
             elif prepared: result=references.scan(sys.modules[__name__],s,prepared,count,audio,update,scopes=scopes,seconds=seconds if 'seconds' in data else None)
             else:result=rank_signals(recording_signals(s,audio,update),s['duration'],seconds,count,audio,update,scopes)
-            if kind in ('export','mascot') and data.get('cuts') and not (data.get('mascot') or {}).get('transparent'):
+            if kind in ('export','mascot') and (data.get('cuts') or data.get('manual_cuts')) and not result.get('manual_joined') and not (data.get('mascot') or {}).get('transparent'):
                 result=editor.cut_export(sys.modules[__name__],result,data,update,cancel)
             if kind in ('ai','analyze') and data.get('natural_ending') and result.get('clips'):
                 editor.natural_endings(sys.modules[__name__],s,result['clips'],data.get('_scopes'),update)
@@ -658,7 +665,7 @@ class Handler(BaseHTTPRequestHandler):
         path=urlparse(self.path).path
         if path=='/':
             b=(ROOT/'web'/'index.html').read_text(encoding='utf-8').replace('__SESSION_TOKEN__',TOKEN).encode(); self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self' data:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"); self.end_headers(); self.wfile.write(b); return
-        if path in ('/style.css','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js','/cinematics.js','/mascot.js','/editor.js','/reveal.js','/editor-ui.js','/timeline-tools.js','/shorts-text.js','/image-reveal.js','/assistant.js','/settings.js','/sounds.js','/negative.js'): return self.send_file(ROOT/'web'/path[1:])
+        if path in ('/style.css','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js','/cinematics.js','/mascot.js','/editor.js','/reveal.js','/editor-ui.js','/timeline-tools.js','/segments.js','/shorts-text.js','/image-reveal.js','/assistant.js','/settings.js','/sounds.js','/negative.js'): return self.send_file(ROOT/'web'/path[1:])
         if path.startswith('/sound-media/'):
             sound=path.rsplit('/',1)[-1]
             file=editor.sound_path(DATA,sound)
@@ -730,7 +737,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host() or self.headers.get('X-Studio-Token')!=TOKEN: return self.send_error(403)
         try:
             n=int(self.headers.get('Content-Length',0))
-            if n<0 or n>(17*1024**2 if self.path in ('/api/library','/api/mascot','/api/mascot-library','/api/reference-test','/api/cleaner-calibrate','/api/editor-projects','/api/sound-library','/api/image-reveal-import') else 2*1024**2 if self.path in ('/api/subtitles/save','/api/compare-ai') else 65536): raise ValueError('Request too large.')
+            if n<0 or n>(17*1024**2 if self.path in ('/api/library','/api/mascot','/api/mascot-library','/api/reference-test','/api/cleaner-calibrate','/api/editor-projects','/api/sound-library','/api/image-reveal-import') else 2*1024**2 if self.path in ('/api/subtitles/save','/api/compare-ai','/api/export') else 65536): raise ValueError('Request too large.')
             data=json.loads(self.rfile.read(n) or b'{}'); path=urlparse(self.path).path
             if path=='/api/library':
                 with references.database(DATA) as db: result=references.change(db,data)

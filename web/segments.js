@@ -1,0 +1,206 @@
+'use strict';
+(()=>{
+ const toolbar=document.createElement('div');
+ toolbar.className='preview-actions edit-actions';
+ toolbar.setAttribute('aria-label','Editing actions');
+ toolbar.innerHTML='<button id="createHighlight" class="primary">＋ Create Highlight</button><button id="segmentDelete">✕ Delete Section</button>';
+ $('editTransport').before(toolbar);
+ const create=$('createHighlight'),remove=$('segmentDelete');
+ const actions=[['editIn','Set Start','I'],['editOut','Set End','O'],['editSplit','✂ Split','S'],
+  ['segmentDelete','✕ Delete Section','Delete'],['editUndo','↶ Undo','Ctrl+Z'],['editRedo','↷ Redo','Ctrl+Shift+Z'],['export','↓ Export','']];
+ for(const [id,label,shortcut] of actions){
+  const button=$(id);
+  button.textContent=label;button.classList.remove('wide');
+  if(shortcut){
+   const key=document.createElement('kbd');key.textContent=shortcut;key.setAttribute('aria-hidden','true');button.append(key);
+   button.title=label+' ('+shortcut+')';
+  }
+  toolbar.append(button);
+ }
+ $('editTransport').before($('preview').parentElement);
+ const lane=document.createElement('section');
+ lane.id='editedLane';lane.hidden=true;
+ lane.innerHTML='<div class="edited-head"><strong>Edited timeline</strong><output id="editedPosition"></output><small>Shift-drag the filmstrip to set a range</small><button type="button" id="segmentWhole">Use entire recording</button></div><div id="segmentTrack" aria-label="Edited video segments" tabindex="0"></div><div class="join-tools"><label><input id="segmentRipple" type="checkbox" checked> Ripple Delete</label><label>Join<select id="segmentJoin"></select></label><label>Transition<select id="segmentFade"><option value="instant">Instant cut</option><option value="fade">Fade to black</option></select></label><label id="segmentFadeTime">Total fade (s)<input id="segmentFadeLength" type="number" min=".1" max="4" step=".1" value=".5"></label></div>';
+ $('previewFilmstrip').after(lane);
+ const track=$('segmentTrack'),head=document.createElement('i'),black=document.createElement('div');
+ head.className='filmstrip-playhead';
+ black.className='segment-black';black.hidden=true;editPlayer.append(black);
+ let splits=[],cuts=[],selected=null,ripple=true,previewFades=[];
+ const epsilon=.001;
+ const minLength=()=>Math.max(.04,1/Math.max(1,source?.fps||30));
+ const clipClock=t=>Math.round(t*1000)/1000;
+ const same=(a,b)=>Math.abs(a-b)<epsilon;
+ const touches=(a,b,range)=>range[0]<b-epsilon&&range[1]>a+epsilon;
+ function segments(s){
+  const bounds=[s.start,...splits,...cuts.flatMap(cut=>cut.slice(0,2)),s.end];
+  const points=[...new Set(bounds.filter(t=>t>=s.start&&t<=s.end))].sort((a,b)=>a-b);
+  return points.slice(1).map((end,i)=>{
+   const start=points[i];
+   return {start,end,deleted:cuts.some(cut=>touches(start,end,cut))};
+  });
+ }
+ function retained(s){
+  const kept=[];
+  for(const part of segments(s)){
+   if(part.deleted)continue;
+   const last=kept.at(-1);
+   if(last&&same(last.end,part.start))last.end=part.end;
+   else kept.push({...part});
+  }
+  return kept;
+ }
+ function editedLength(s){return segments(s).reduce((total,p)=>total+(p.deleted?0:p.end-p.start),0);}
+ function outputLength(s){
+  const end=window.imageRevealEnd?.(s)??s.end;
+  const r=s.reveal,at=s.start+(r?.time||0);
+  const hold=r?.freeze&&at<end&&!cuts.some(([a,b])=>at>=a&&at<b)?r.freeze_duration:0;
+  return editedLength({...s,end})+hold;
+ }
+ function chosen(s){return segments(s).find(p=>!p.deleted&&selected&&same(selected.start,p.start)&&same(selected.end,p.end));}
+ function joinRow(){return cuts.find(c=>String(c[0])===$('segmentJoin').value);}
+ function joins(s){
+  return cuts.filter(([a,b])=>a>s.start+epsilon&&b<s.end-epsilon);
+ }
+ function joinControls(){
+  const row=joinRow();
+  $('segmentFade').disabled=busy||!row;$('segmentFade').value=row?.[2]?'fade':'instant';
+  $('segmentFadeTime').hidden=!row?.[2];
+  if(row?.[2])$('segmentFadeLength').value=row[2];
+ }
+ function updateClock(){
+  if(!source||lane.hidden)return;
+  const s=settings(),t=timelineClock();
+  const elapsed=ripple?retained(s).reduce((n,p)=>n+Math.max(0,Math.min(t,p.end)-p.start),0):Math.max(0,t-s.start);
+  const length=ripple?editedLength(s):s.end-s.start;
+  head.style.left=Math.min(100,elapsed/Math.max(length,epsilon)*100)+'%';
+  $('editedPosition').textContent=fmt(Math.min(length,elapsed),true)+' / '+fmt(length,true)+' · source '+fmt(t,true);
+ }
+ function controls(){
+  const ready=!!source&&valid()&&!busy;
+  for(const id of ['createHighlight','editIn','editOut','editSplit'])$(id).disabled=!ready;
+  $('editUndo').disabled=busy||!past.length;$('editRedo').disabled=busy||!future.length;
+  remove.disabled=!ready||!chosen(settings());
+  $('segmentRipple').disabled=busy;$('segmentWhole').disabled=!source||busy;
+  joinControls();
+ }
+ function paint(){
+  lane.hidden=!source||!valid();
+  if(lane.hidden)return;
+  const s=settings(),parts=segments(s),removed=joins(s),old=joinRow(),length=ripple?editedLength(s):s.end-s.start;
+  const kept=retained(s);
+  previewFades=removed.flatMap(([a,b,fade])=>{
+   const left=kept.find(p=>same(p.end,a)),right=kept.find(p=>same(p.start,b));
+   return fade&&left&&right?[[a,b,Math.min(fade/2,(a-left.start)/2),Math.min(fade/2,(right.end-b)/2)]]:[];
+  });
+  track.replaceChildren();
+  for(const [i,part] of parts.entries()){
+   if(part.deleted&&ripple)continue;
+   const block=document.createElement(part.deleted?'span':'button'),current=selected&&same(part.start,selected.start)&&same(part.end,selected.end);
+   block.className='edit-segment'+(part.deleted?' deleted':'');
+   block.style.flexBasis=(part.end-part.start)/Math.max(length,epsilon)*100+'%';
+   block.title=fmt(part.start,true)+' – '+fmt(part.end,true)+' source';
+   if(!part.deleted){
+    block.textContent='Clip '+(i+1);block.type='button';block.setAttribute('aria-pressed',String(!!current));
+    block.onclick=()=>{
+     selected=part;editVideo.pause();
+     if(!highlight||(!direct&&!liveProxy)){scope(true);nativePlayback(part.start,false);}
+     else seekAbsolute(part.start);
+     paint();[...track.querySelectorAll('button')].find(button=>button.getAttribute('aria-pressed')==='true')?.focus();
+    };
+   }
+   track.append(block);
+  }
+  track.append(head);
+  $('segmentJoin').replaceChildren(...removed.map(c=>new Option(fmt(c[0],true)+' → '+fmt(c[1],true),String(c[0]))));
+  if(removed.includes(old))$('segmentJoin').value=String(old[0]);
+  $('segmentJoin').disabled=busy||!removed.length;
+  $('segmentRipple').checked=ripple;
+  controls();updateClock();paintFade();
+ }
+ function changed(){
+  checkpoint();refresh();tracks();
+ }
+ create.onclick=()=>{
+  if(!valid()||busy)return;
+  const {start,end}=settings(),count=candidates.filter(c=>c.manual).length+1;
+  candidates.push({id:crypto.randomUUID(),manual:true,start,end,title:'Manual highlight '+count,reasons:['Manually selected']});
+  active=candidates.length-1;renderClips();
+  scope(true);nativePlayback(start,false);window.centerTimeline?.(start);
+  checkpoint();notice('Highlight created.');
+ };
+ window.selectHighlightRange=(a,b)=>{
+  const start=clipClock(Math.min(a,b)),end=clipClock(Math.max(a,b));
+  if(end-start<.25){notice('Select at least 0.25 seconds.',true);return;}
+  active=-1;renderClips();scope(true);trim(start,Math.min(source.duration,end));nativePlayback(start,false);
+ };
+ $('segmentWhole').onclick=()=>{if(source&&!busy)window.selectHighlightRange(0,source.duration);};
+ $('editSplit').onclick=()=>{
+  if(!valid()||busy)return;
+  const s=settings(),t=clipClock(timelineClock());
+  const part=segments(s).find(p=>!p.deleted&&t-p.start>=minLength()&&p.end-t>=minLength());
+  if(!part){notice('Place the playhead inside a kept segment to split it.',true);return;}
+  splits=[...splits,t].sort((a,b)=>a-b);
+  selected={start:t,end:part.end};changed();
+ };
+ remove.onclick=()=>{
+  if(!valid()||busy)return;
+  const s=settings(),part=chosen(s);
+  if(!part)return;
+  if(cuts.length>=40){notice('Use up to 40 manual removals per recording.',true);return;}
+  if(editedLength(s)-(part.end-part.start)<.25){notice('Keep at least 0.25 seconds in the clip.',true);return;}
+  let merged=[part.start,part.end,0];
+  cuts=cuts.filter(cut=>{
+   if(cut[0]>merged[1]+epsilon||cut[1]<merged[0]-epsilon)return true;
+   merged=[Math.min(cut[0],merged[0]),Math.max(cut[1],merged[1]),0];return false;
+  });
+  cuts=[...cuts,merged].sort((a,b)=>a[0]-b[0]);
+  selected=null;changed();$('segmentJoin').value=String(merged[0]);joinControls();
+  if(highlight&&!original)seekAbsolute(merged[1]<s.end?merged[1]:Math.max(s.start,merged[0]-minLength()));
+  notice(ripple?'Section removed. The remaining clips now meet.':'Section removed. The source gap stays visible on the timeline.');
+ };
+ $('segmentRipple').onchange=()=>{ripple=$('segmentRipple').checked;changed();};
+ $('segmentJoin').onchange=joinControls;
+ $('segmentFade').onchange=()=>{const row=joinRow();if(row){row[2]=$('segmentFade').value==='fade'?.5:0;changed();}};
+ $('segmentFadeLength').onchange=e=>{const row=joinRow();if(row&&e.target.validity.valid&&e.target.value){row[2]=e.target.valueAsNumber;changed();}else joinControls();};
+ function paintFade(){
+  let opacity=0;
+  if(source&&highlight&&!original&&previewFades.length){
+   const t=timelineClock();
+   for(const [a,b,out,incoming] of previewFades){
+    if(t>=a&&t<b){opacity=1;break;}
+    if(t>=a-out&&t<a)opacity=Math.max(opacity,1-(a-t)/out);
+    if(t>=b&&t<b+incoming)opacity=Math.max(opacity,1-(t-b)/incoming);
+   }
+  }
+  black.hidden=opacity<=0;black.style.opacity=opacity;
+ }
+ window.skipDeletedSegment=(starting=false)=>{
+  if(!cuts.length||!source||!highlight||original||(!starting&&editVideo.paused)||editVideo.seeking)return;
+  const t=absoluteClock(),row=cuts.find(([a,b])=>t>=a-epsilon&&t<b-epsilon);
+  if(!row)return;
+  const s=settings();
+  if(row[1]>=s.end-epsilon){editVideo.pause();seekAbsolute(s.end);return true;}
+  seekAbsolute(row[1]);return false;
+ };
+ function frame(){window.skipDeletedSegment();paintFade();}
+ for(const event of ['timeupdate','seeking','seeked','loadeddata','pause']){
+  editVideo.addEventListener(event,()=>{frame();updateClock();});
+ }
+ if(editVideo.requestVideoFrameCallback){
+  const videoFrame=()=>{frame();editVideo.requestVideoFrameCallback(videoFrame);};
+  editVideo.requestVideoFrameCallback(videoFrame);
+ }
+ document.addEventListener('click',event=>{
+  if(event.target.closest('#editOriginal,#returnFull,#preview'))paintFade();
+ });
+ document.addEventListener('recordingchange',()=>{splits=[];cuts=[];selected=null;ripple=true;previewFades=[];black.hidden=true;});
+ window.paintSegments=paint;window.segmentControls=controls;window.segmentDuration=outputLength;
+ window.segmentIsDeleted=time=>cuts.some(([a,b])=>time>=a&&time<b);
+ window.manualCuts=()=>cuts.map(c=>c.slice());
+ window.segmentPoints=()=>[timelineClock(),...splits,...cuts.flatMap(c=>c.slice(0,2))];
+ window.segmentState=()=>({splits:splits.slice(),cuts:window.manualCuts(),ripple});
+ window.restoreSegments=state=>{
+  splits=state?.splits?.slice()||[];cuts=state?.cuts?.map(row=>row.slice())||[];
+  ripple=state?.ripple!==false;selected=null;
+ };
+})();

@@ -25,6 +25,31 @@ def color(item,key,default,opacity=1):
     return f'{round(255*(1-opacity)):02X}'+rgb[5:7]+rgb[3:5]+rgb[1:3]
 
 
+def formatted_text(text, marks, bold, italic):
+    """Return ASS lines with optional bold and italic character ranges."""
+    if not isinstance(marks,list) or len(marks)>120:
+        raise ValueError('Use up to 120 text style ranges.')
+    styles=[{'bold':bold,'italic':italic} for _ in text]
+    for mark in marks:
+        if not isinstance(mark,dict):raise ValueError('Choose a valid text style range.')
+        a,b=mark.get('start'),mark.get('end')
+        if type(a) is not int or type(b) is not int or not 0<=a<b<=len(text):
+            raise ValueError('Select a valid range to format.')
+        for style in styles[a:b]:
+            for key in ('bold','italic'):
+                if key in mark:style[key]=int(mark[key] is True)
+    lines=['']
+    previous=None
+    for char,style in zip(text,styles):
+        if char=='\r':continue
+        if char=='\n':lines.append('');previous=None;continue
+        if style!=previous:
+            lines[-1]+=r'{\b'+str(style['bold'])+r'\i'+str(style['italic'])+'}'
+            previous=style
+        lines[-1]+=char.replace('\\','\\\u200b').replace('{','\\{').replace('}','\\}').replace('\t','    ')
+    return lines
+
+
 def script(data,width,height,start,end,hold=0):
     items=data.get('text_overlays',[])
     if not isinstance(items,list) or len(items)>24:
@@ -45,6 +70,7 @@ def script(data,width,height,start,end,hold=0):
         x=number(item,'x',.5,0,1)*width;y=number(item,'y',.22,0,1)*height
         alignment={'left':4,'center':5,'right':6}.get(item.get('align'),5)
         spacing=number(item,'spacing',1.15,.8,2)
+        tracking=number(item,'tracking',0,-.05,.2)*size
         outline=number(item,'outline',.045,0,.16)*size
         shadow=size*.055 if item.get('shadow') else 0
         fadein=number(item,'fadeIn',0,0,3);fadeout=number(item,'fadeOut',0,0,3)
@@ -53,16 +79,15 @@ def script(data,width,height,start,end,hold=0):
         edge=color(item,'outlineColor','#000000')
         background=color(item,'background','#000000',number(item,'opacity',0,0,1))
         bold=-int(bool(item.get('bold')));italic=-int(bool(item.get('italic')))
-        lines=item['text'].replace('\r','').replace('\t','    ').split('\n')
+        lines=formatted_text(item['text'],item.get('marks',[]),bool(bold),bool(italic))
         for is_background in (True,False):
             if is_background and background.startswith('FF'):continue
             name=f'Text{index}'+('Background' if is_background else '')
             primary='FF000000' if is_background else foreground
             border,stroke,depth=(3,size*.10,0) if is_background else (1,outline,shadow)
-            styles.append(f'Style: {name},{font},{size:.3f},&H{primary},&H{primary},&H{background if is_background else edge},&H80000000,{bold},{italic},0,0,100,100,0,0,{border},{stroke:.3f},{depth:.3f},{alignment},0,0,0,1')
+            styles.append(f'Style: {name},{font},{size:.3f},&H{primary},&H{primary},&H{background if is_background else edge},&H80000000,{bold},{italic},0,0,100,100,{tracking:.3f},0,{border},{stroke:.3f},{depth:.3f},{alignment},0,0,0,1')
             for line_no,line in enumerate(lines):
                 if not line:continue
-                line=line.replace('\\','\\\u200b').replace('{','\\{').replace('}','\\}')
                 center=y+(line_no-(len(lines)-1)/2)*spacing*size
                 tags=r'{\pos('+f'{x:.3f},{center:.3f})'+r'\fad('+f'{round(fadein*fade_scale*1000)},{round(fadeout*fade_scale*1000)})'+'}'
                 events.append(f'Dialogue: {2*index+int(not is_background)},{ass_time(a)},{ass_time(b)},{name},,0,0,0,,{tags}{line}')

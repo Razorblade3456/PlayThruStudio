@@ -11,14 +11,14 @@
   'Open Reference Library, create or select a profile and upload a screenshot. Choose Screens to remove or Highlights to find. Use Advanced Settings to mark where to look.',
   'Use distinctive details and test examples before changing thresholds.','For an animation, give its reference states the same name and mark details that stay visible.'],
  ['highlights','Highlight Finder','Find clips worth reviewing in a recording.',
-  'Pick a clip length and scan. Click a result to preview it. Adjust the start and end if the moment needs more context.',
+  'Set Start and Set End at the playhead, type the times, or Shift-drag the filmstrip. Choose Create Highlight. You can also run Highlight Finder to get suggestions.',
   'Use General Mode for a first pass and select a game profile when it has useful highlight references.','If a profile has only screens to remove, use General Mode to find highlights.'],
  ['preview','Video Preview','Watch a clip, step through source frames or check the unedited picture.',
   'Use Play, the five-second skips and the frame buttons under the player. Generate Preview prepares the selected clip. Show Original lets you inspect the source.',
   'Use a lower preview quality when the laptop struggles with playback.','If you are in clip mode and need an earlier frame, choose Full Recording first.'],
  ['timeline','Timeline Editing','Find a precise edit point and adjust sections against the recording.',
-  'Scrub the filmstrip, then zoom around the playhead. Drag the ends of clip, text, image or removal blocks. Use the editor’s Undo to recover an edit.',
-  'Zoom in before making small timing adjustments.','Text, image and removal blocks use source timestamps. Use the readout to check the selected boundary.'],
+  'Scrub or zoom the filmstrip, then drag the clip edges to trim. Split twice, select the middle segment, and choose Delete Section. Use Undo or Redo to change your decision.',
+  'Space plays or pauses. Left and Right step a frame. S splits, Delete removes the selected segment, I and O set the range, and Ctrl+Z or Ctrl+Shift+Z undo or redo.','Ripple Delete closes the gap. Switch it off to see the source gap. For a softer cut, pick its Join and choose Fade to black. Text, images and effects keep their source timing.'],
  ['thumbnail','Saving Thumbnails','Capture an original-resolution frame as a PNG.',
   'Pause near the moment. Step forward or back one frame. Choose Save Current Frame, then Open Folder.',
   'Use Show Original to judge foreground detail from the source.','For a clean frame, use Save Current Frame. Save Edited Frame captures the rendered preview when that button is available.'],
@@ -26,8 +26,8 @@
   'Use Find Best Thumbnails for a short range or Compare screenshots for your own images. Use Rank Highlights beside the results or Rate selected range under the preview. In Cleaner, choose AI Second Opinion for a result with a reference.',
   'Start with a short clip or two or three screenshots. Keep a visual model installed in Ollama.','A cold model may take several minutes. Treat a rating as an opinion and verify any Cleaner cut yourself.'],
  ['text','Text Editing','Put titles, captions or callouts over a Short.',
-  'Choose Add Text under the preview. Enter text and select a style. Drag or resize it in the preview and trim its block on the text track. Save style to reuse it.',
-  'Use the safe-area guide for vertical clips.','If text is invisible, move the playhead inside its timeline block or choose Entire clip.'],
+  'Choose Add Text, then double-click its box on the video to type. Use Enter for a new line. Drag the box, resize a corner, or use the arrow keys for small moves. Hold Alt to bypass guides.',
+  'Select words in the text field to bold or italicize them. Use the safe-area guide for vertical clips.','If text is invisible, move the playhead inside its timeline block or choose Entire clip.'],
  ['subtitles','Subtitles','Generate, correct and style spoken captions.',
   'Open Subtitles for the current clip. Select an available method and generate. Correct words and timings, choose a style and save the corrections.',
   'Review captions before exporting, especially game names.','Captions are saved for the selected clip range. Reopen that range to find its corrections.'],
@@ -36,7 +36,7 @@
   'Use a short freeze only when it adds time to read or inspect a detail.','A freeze adds time to the export. Review timed overlays on both sides of it.'],
  ['image','Image Reveal','Fade from gameplay into an imported picture.',
   'Choose Image Reveal, then Add image. Set the start with the playhead. Set fade, duration and audio. Drag its block to move it or pull either edge to trim it.',
-  'Start with Fit, a half-second fade and continued game audio. Try vertical background blur for wide images in a Short.','End clip with image stops the clip at that reveal’s end. Use Fade back to footage to continue.'],
+  'Start with Fit, a half-second fade and continued game audio. Wide images use the same blur strength as the gameplay background in vertical clips.','End clip with image stops the clip at that reveal’s end. Use Fade back to footage to continue.'],
  ['mascot','Mascot Studio','Add an animated mascot or timed reaction.',
   'Open Mascot Studio and pick a pose. Generate the preview, position the mascot and add an event at the playhead. Review before export.',
   'Keep the mascot away from captions and important game UI.','Use normal export to keep the gameplay. The transparent option exports the mascot animation on its own.'],
@@ -83,16 +83,10 @@
  function showTutorial(id){
   if(!settings.open){settings.showModal();load();}
   $('studioTutorials').open=true;$('tutorialSearch').value='';tutorials(id);
-  list.querySelector('[data-tutorial="'+id+'"]')?.scrollIntoView({block:'nearest'});
+  if(id)list.querySelector('[data-tutorial="'+id+'"]')?.scrollIntoView({block:'nearest'});
  }
- for(const [target,id] of [['cleanerPanel','cleaner'],['libraryOpen','library'],['scan','highlights'],['preview','preview'],['captureFrame','thumbnail'],['subtitlePanel','subtitles'],['mascotStudio','mascot'],['cleanerExportBox','export'],['assistantRank','assistant'],['imageRevealImport','image']]){
-  const element=$(target);if(!element)continue;
-  const help=document.createElement('button');help.type='button';help.className='context-help';
-  help.textContent='?';help.setAttribute('aria-label',lessons.find(row=>row[0]===id)[1]+' tutorial');
-  help.onclick=event=>{event.preventDefault();event.stopPropagation();showTutorial(id);};
-  if(element.tagName==='DETAILS')element.querySelector('summary')?.append(help);
-  else element.after(help);
- }
+ const help=document.createElement('button');help.type='button';help.className='secondary';
+ help.textContent='Help';open.before(help);help.onclick=()=>showTutorial();
  tutorials();$('tutorialSearch').oninput=()=>tutorials();
  $('settingsClose').onclick=()=>settings.close();
  open.onclick=()=>{settings.showModal();load();};

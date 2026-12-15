@@ -36,8 +36,8 @@
  const inputs=[...panel.querySelectorAll('[data-reveal]')];
  const current=()=>layers.find(layer=>layer.id===selected);
  const clamp=(value,a,b)=>Math.max(a,Math.min(b,value));
- const key=layer=>JSON.stringify([layer.asset,layout,layer.fit,layer.blur,layer.size,layer.x,layer.y]);
- const send=layer=>({asset:layer.asset,layout,fit:layer.fit,blur:layer.blur,size:layer.size,x:layer.x,y:layer.y});
+ const key=layer=>JSON.stringify([layer.asset,layout,layer.fit,layer.blur,$('blurStrength').value,layer.size,layer.x,layer.y]);
+ const send=layer=>({asset:layer.asset,layout,fit:layer.fit,blur:layer.blur,blur_strength:Number($('blurStrength').value),size:layer.size,x:layer.x,y:layer.y});
  function load(layer){
   const id=key(layer);
   if(cache.has(id)||pending.has(id))return;
@@ -114,7 +114,7 @@
    else{
     const s=settings(),start=clamp(timelineClock(),s.start,Math.max(s.start,s.end-.1));
     const layer={id:crypto.randomUUID(),asset,name:file.name,start,end:Math.min(s.end,start+3),
-     fade:.5,fit:'fit',audio:'keep',tail:false,size:1,x:.5,y:.5,blur:false};
+     fade:.5,fit:'fit',audio:'keep',tail:false,size:1,x:.5,y:.5,blur:true};
     layers.push(layer);selected=layer.id;
    }
    $('imageRevealStatus').textContent='';commit();
@@ -128,7 +128,7 @@
    const end=Math.min(source.duration,item.start+input.valueAsNumber);
    if(validRange(item.start,end))item.end=end;
   }else if(field==='tail')item.tail=input.value==='true';
-  else if(field==='blur')item.blur=input.checked;
+  else if(field==='blur'){item.blur=input.checked;item.blurChoice=true;}
   else if(['size','x','y'].includes(field))item[field]=input.valueAsNumber/100;
   else item[field]=input.type==='number'?input.valueAsNumber:input.value;
   commit();
@@ -150,7 +150,10 @@
   tick();
  }
  function clipEnd(s){
-  return layers.reduce((end,layer)=>layer.tail&&layer.start<s.end&&layer.end>s.start?Math.min(end,layer.end):end,s.end);
+  return layers.reduce((end,layer)=>{
+   const covered=s.manual_cuts?.some(([a,b])=>a<=Math.max(layer.start,s.start)&&b>=Math.min(layer.end,s.end));
+   return layer.tail&&!covered&&layer.start<s.end&&layer.end>s.start?Math.min(end,layer.end):end;
+  },s.end);
  }
  function tick(){
   if(!source){stage.hidden=true;return;}
@@ -235,7 +238,8 @@
  window.imageEditRunning=()=>Boolean(drag||uploading);
  window.imageReveals=()=>structuredClone(layers);
  window.imageRevealEnd=clipEnd;
- window.restoreImageReveals=value=>{layers=Array.isArray(value)?value:[];selected=layers[0]?.id??null;read();paint();};
+ $('blurStrength').addEventListener('change',paint);
+ window.restoreImageReveals=value=>{layers=Array.isArray(value)?value.map(item=>({...item,blur:item.blurChoice?item.blur:true})):[];selected=layers[0]?.id??null;read();paint();};
  window.drawImageRevealTrack=draw;
  window.paintImageReveal=paint;
  window.tickImageReveal=tick;

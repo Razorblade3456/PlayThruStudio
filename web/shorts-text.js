@@ -2,20 +2,20 @@
 (()=>{
  const fonts=['Arial','Arial Black','Verdana','Georgia','Trebuchet MS'];
  const base={font:'Arial',size:.075,bold:true,italic:false,color:'#ffffff',outlineColor:'#000000',outline:.045,
-  shadow:false,background:'#000000',opacity:0,align:'center',spacing:1.15,fadeIn:0,fadeOut:0,x:.5,y:.22};
+  shadow:false,background:'#000000',opacity:0,align:'center',spacing:1.15,tracking:0,fadeIn:0,fadeOut:0,x:.5,y:.22};
  const builtins={
   'Bold white':{},'Yellow emphasis':{color:'#ffe04d',size:.085},'White with shadow':{outline:0,shadow:true},
   'Minimal cinematic':{font:'Georgia',size:.048,bold:false,outline:0,shadow:true,y:.82},
   'Meme style':{font:'Arial Black',size:.09,outline:.075,y:.16}
  };
- let overlays=[],active=null,drag=null,trackDrag=null,view=null;
+ let overlays=[],active=null,drag=null,trackDrag=null,view=null,inline=null,lastClick=null;
  const stage=document.createElement('div');stage.className='short-text-stage';editPlayer.append(stage);
  const guide=document.createElement('div');guide.className='short-safe';stage.append(guide);
  const exact=document.createElement('div');exact.className='short-text-exact';stage.append(exact);
  const art=document.createElement('div');art.className='short-text-art';stage.append(art);
  const bitmaps=new Map();
  let renderTimer=0,renderPending=null;
- const visualKey=layer=>JSON.stringify([layout,layer.text,...Object.keys(base).filter(key=>!key.startsWith('fade')).map(key=>layer[key])]);
+ const visualKey=layer=>JSON.stringify([layout,layer.text,layer.marks,...Object.keys(base).filter(key=>!key.startsWith('fade')).map(key=>layer[key])]);
  window.finishTextSampling=()=>{clearTimeout(renderTimer);renderTimer=0;return renderPending?.catch(()=>{});};
  function queuePreview(){
   clearTimeout(renderTimer);renderTimer=0;
@@ -44,6 +44,7 @@
  <label class="subtitle-toggle"><input type="checkbox" id="shortSafe"> Shorts safe area</label></div>
  <div id="shortFields" hidden>
  <label>Text<textarea id="shortBody" rows="3" maxlength="600"></textarea></label>
+ <div class="cinema-tools"><button id="selectionBold">Bold selection</button><button id="selectionItalic">Italic selection</button><button id="selectionClear">Clear selection style</button></div>
  <div class="cinema-tools"><label>Style preset<select id="shortPreset"></select></label><button id="shortApply">Apply style</button><button id="shortSave">Save style</button></div>
  <div class="short-fields">
   <label>Font<select data-text="font">${fonts.map(f=>'<option>'+f+'</option>').join('')}</select></label>
@@ -55,6 +56,8 @@
   <label>Background<input type="color" data-text="background"></label>
   <label>Background opacity (%)<input type="number" data-text="opacity" data-scale="100" min="0" max="100" step="5"></label>
   <label>Line spacing<input type="number" data-text="spacing" min=".8" max="2" step=".05"></label>
+  <label>Letter spacing (em)<input type="number" data-text="tracking" min="-.05" max=".2" step=".01"></label>
+  <label class="subtitle-toggle"><input type="checkbox" id="shortSnap" checked> Snap text guides</label>
   <label>Fade in (s)<input type="number" data-text="fadeIn" min="0" max="3" step=".05"></label>
   <label>Fade out (s)<input type="number" data-text="fadeOut" min="0" max="3" step=".05"></label>
  </div><div class="cinema-tools">
@@ -120,7 +123,9 @@
   const s=settings(),start=clamp(timelineClock(),s.start,Math.max(s.start,s.end-.25));
   const layer={...base,id:crypto.randomUUID(),text:'Your text',start,end:Math.min(s.end,start+3),whole:false};
   overlays.push(layer);select(layer.id,true);commit();
-  panel.scrollIntoView({block:'nearest'});$('shortBody').focus({preventScroll:true});$('shortBody').select();
+  const node=[...art.children].find(child=>child.layer===layer);
+  if(node&&!node.hidden)editInline(node);
+  else {$('shortBody').focus({preventScroll:true});$('shortBody').select();}
  }
  add.onclick=addLayer;
  $('shortLayer').onchange=()=>select($('shortLayer').value,true);
@@ -132,7 +137,50 @@
  $('shortDelete').onclick=()=>{overlays=overlays.filter(o=>o.id!==active);active=overlays.at(-1)?.id??null;commit();};
  $('shortUndo').onclick=()=>historyMove(past,future).then(readout);
  $('shortRedo').onclick=()=>historyMove(future,past).then(readout);
- $('shortBody').oninput=()=>{item().text=$('shortBody').value;paint();if(view)drawTrack(view.origin,view.span);};
+ function charStyles(layer){
+  const chars=[...layer.text],styles=chars.map(()=>({}));
+  for(const mark of layer.marks||[]){
+   for(let i=mark.start;i<Math.min(mark.end,chars.length);i++){
+    if(mark.bold!==undefined)styles[i].bold=mark.bold;
+    if(mark.italic!==undefined)styles[i].italic=mark.italic;
+   }
+  }
+  return styles;
+ }
+ function saveStyles(layer,styles){
+  const marks=[];
+  for(const prop of ['bold','italic']){
+   for(let i=0;i<styles.length;){
+    const value=styles[i]?.[prop];
+    let end=i+1;
+    while(end<styles.length&&styles[end]?.[prop]===value)end++;
+    if(value!==undefined)marks.push({start:i,end,[prop]:value});
+    i=end;
+   }
+  }
+  if(marks.length>120){notice('This overlay has too many separately formatted ranges.',true);return false;}
+  layer.marks=marks;return true;
+ }
+ function setBody(layer,text){
+  const before=[...layer.text],after=[...text],styles=charStyles(layer);
+  let prefix=0,suffix=0;
+  while(prefix<Math.min(before.length,after.length)&&before[prefix]===after[prefix])prefix++;
+  while(suffix<Math.min(before.length,after.length)-prefix&&before.at(-suffix-1)===after.at(-suffix-1))suffix++;
+  const next=[...styles.slice(0,prefix),...Array.from({length:after.length-prefix-suffix},()=>({})),...styles.slice(before.length-suffix)];
+  if(saveStyles(layer,next))layer.text=text;
+ }
+ $('shortBody').oninput=()=>{const layer=item();if(!layer)return;setBody(layer,$('shortBody').value);paint();if(view)drawTrack(view.origin,view.span);};
+ for(const [id,prop] of [['selectionBold','bold'],['selectionItalic','italic'],['selectionClear',null]]){
+  $(id).onclick=()=>{
+   const field=$('shortBody'),layer=item(),first=field.selectionStart,last=field.selectionEnd;
+   if(!layer||first===last){notice('Select words in the text box first.');return;}
+   const a=[...field.value.slice(0,first)].length,b=[...field.value.slice(0,last)].length;
+   const styles=charStyles(layer),value=prop&&!styles.slice(a,b).every(row=>row[prop]??layer[prop]);
+   for(let i=a;i<b;i++){if(prop)styles[i][prop]=value;else styles[i]={};}
+   if(saveStyles(layer,styles))commit();
+   field.focus({preventScroll:true});field.setSelectionRange(first,last);
+  };
+ }
  $('shortBody').onchange=commit;
  for(const input of inputFields){
   input.oninput=()=>{
@@ -173,14 +221,14 @@
   Object.assign(node.style,{left:layer.x*100+'%',top:layer.y*100+'%',
    transform:'translate('+({left:'0',right:'-100',center:'-50'}[layer.align])+'%,-50%)',
    fontFamily:layer.font+',sans-serif',fontSize:size+'px',fontWeight:layer.bold?'700':'400',
-   fontStyle:layer.italic?'italic':'normal',color:layer.color,textAlign:layer.align,lineHeight:layer.spacing,
+   fontStyle:layer.italic?'italic':'normal',letterSpacing:(layer.tracking||0)*size+'px',color:layer.color,textAlign:layer.align,lineHeight:layer.spacing,
    webkitTextStroke:size*layer.outline*2+'px '+layer.outlineColor,
    textShadow:layer.shadow?size*.055+'px '+size*.055+'px #0008':'none'});
  }
  function paint(){
-  if(drag)return;
+  if(drag||inline)return;
   const height=layoutStage();
-  stage.hidden=!source||editVideo.hidden;guide.hidden=!$('shortSafe').checked||!panel.open;
+  stage.hidden=!source||editVideo.hidden||original;guide.hidden=!$('shortSafe').checked||!panel.open;
   art.replaceChildren();exact.replaceChildren();
   for(const layer of overlays){
    const node=document.createElement('div');
@@ -192,17 +240,45 @@
     exact.append(image);node.bitmap=image;
    }
    node.classList.toggle('selected',layer.id===active&&panel.open);
+   const styles=charStyles(layer);
+   let offset=0;
    for(const line of layer.text.replaceAll('\r','').split('\n')){
-    const row=document.createElement('span');row.className='short-text-line';row.textContent=line||'\u00a0';
+    const row=document.createElement('span');row.className='short-text-line';
+    const chars=[...line];
+    if(!chars.length)row.textContent='\u00a0';
+    for(let i=0;i<chars.length;){
+     const mark=styles[offset+i]||{},signature=JSON.stringify(mark);
+     let end=i+1;
+     while(end<chars.length&&JSON.stringify(styles[offset+end]||{})===signature)end++;
+     const run=document.createElement('span');run.textContent=chars.slice(i,end).join('');
+     if(mark.bold!==undefined)run.style.fontWeight=mark.bold?'700':'400';
+     if(mark.italic!==undefined)run.style.fontStyle=mark.italic?'italic':'normal';
+     row.append(run);i=end;
+    }
+    offset+=chars.length+1;
     row.style.backgroundColor=layer.background+Math.round(layer.opacity*255).toString(16).padStart(2,'0');
     if(layer.opacity)row.style.paddingInline='0.1em';
     node.append(row);
    }
-   if(panel.open){
-    node.onpointerdown=e=>startDrag(e,node,false);
-    if(layer.id===active){
-     const handle=document.createElement('span');handle.className='short-resize';handle.title='Resize text';
-     handle.onpointerdown=e=>startDrag(e,node,true);node.append(handle);
+   node.tabIndex=layer.id===active?0:-1;
+   node.setAttribute('aria-label','Text overlay. Enter edits text. Arrow keys move the box.');
+   node.onfocus=()=>{active=layer.id;readout();};
+   node.onkeydown=e=>{
+    if(e.target!==node)return;
+    if(e.key==='Enter'){e.preventDefault();e.stopPropagation();editInline(node);return;}
+    if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;
+    e.preventDefault();e.stopPropagation();
+    const pixels=e.shiftKey?10:1,rect=stage.getBoundingClientRect();
+    if(e.key==='ArrowLeft'||e.key==='ArrowRight')layer.x=clamp(layer.x+(e.key==='ArrowLeft'?-pixels:pixels)/rect.width,0,1);
+    else layer.y=clamp(layer.y+(e.key==='ArrowUp'?-pixels:pixels)/rect.height,0,1);
+    active=layer.id;commit();[...art.children].find(child=>child.layer===layer)?.focus({preventScroll:true});
+   };
+   node.onpointerdown=e=>startDrag(e,node,false);
+   node.ondblclick=e=>{e.preventDefault();e.stopPropagation();editInline(node);};
+   if(layer.id===active){
+    for(const corner of ['nw','ne','sw','se']){
+     const handle=document.createElement('span');handle.className='short-resize '+corner;handle.title='Resize text';
+     handle.onpointerdown=e=>startDrag(e,node,corner);node.append(handle);
     }
    }
    style(node,layer,height);art.append(node);
@@ -229,23 +305,66 @@
    }
   }
  }
+ function editInline(node){
+  if(inline)return;
+  const layer=node.layer,box=node.getBoundingClientRect(),frame=stage.getBoundingClientRect();
+  active=layer.id;panel.open=true;readout();
+  const field=document.createElement('textarea');inline=field;
+  field.className='inline-text-edit';field.maxLength=600;field.value=layer.text;field.setAttribute('aria-label','Edit overlay text');
+  style(field,layer,frame.height);
+  field.style.left=Math.max(0,Math.min(frame.width-90,box.left-frame.left))+'px';
+  field.style.top=Math.max(0,Math.min(frame.height-46,box.top-frame.top))+'px';
+  field.style.width=Math.min(frame.width,Math.max(90,box.width+34))+'px';
+  field.style.minHeight=Math.max(44,box.height+12)+'px';field.style.transform='none';
+  node.style.visibility='hidden';if(node.bitmap)node.bitmap.style.visibility='hidden';
+  field.oninput=()=>{
+   setBody(layer,field.value);$('shortBody').value=layer.text;
+   field.style.height='auto';field.style.height=Math.min(frame.height,field.scrollHeight+4)+'px';
+  };
+  field.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();field.blur();}};
+  field.onblur=()=>{inline=null;field.remove();commit();};
+  stage.append(field);field.focus({preventScroll:true});field.select();
+ }
  function startDrag(e,node,resize){
-  if(e.button!==0||drag)return;
+  if(e.button!==0||drag||inline)return;
   e.preventDefault();e.stopPropagation();
-  const layer=node.layer,rect=stage.getBoundingClientRect();
+  const layer=node.layer,rect=stage.getBoundingClientRect(),box=node.getBoundingClientRect();
+  if(!rect.width||!rect.height)return;
   const x=e.clientX,y=e.clientY,prior={x:layer.x,y:layer.y,size:layer.size};
-  active=layer.id;drag=layer;node.classList.remove('exact-ready');if(node.bitmap)node.bitmap.hidden=true;stage.setPointerCapture(e.pointerId);node.classList.add('selected');
-  function snap(value,targets){
-   return targets.find(target=>Math.abs(value-target)<.018)??clamp(value,.035,.965);
+  const anchorX=rect.left+layer.x*rect.width,anchorY=rect.top+layer.y*rect.height;
+  const offsetsX=[box.left-anchorX,(box.left+box.right)/2-anchorX,box.right-anchorX];
+  const offsetsY=[box.top-anchorY,(box.top+box.bottom)/2-anchorY,box.bottom-anchorY];
+  const vx=[0,rect.width/2,rect.width],vy=[0,rect.height/2,rect.height];
+  for(const other of art.children){
+   if(other===node||other.hidden)continue;
+   const o=other.getBoundingClientRect();
+   vx.push(o.left-rect.left,(o.left+o.right)/2-rect.left,o.right-rect.left);
+   vy.push(o.top-rect.top,(o.top+o.bottom)/2-rect.top,o.bottom-rect.top);
+  }
+  active=layer.id;drag=layer;node.classList.remove('exact-ready');if(node.bitmap)node.bitmap.hidden=true;
+  stage.setPointerCapture(e.pointerId);node.classList.add('selected');let moved=false;
+  function snap(value,targets,offsets,span,axis,enabled){
+   let nearest=7,result=value,guide=null;
+   if(enabled)for(const target of targets)for(const offset of offsets){
+    const distance=Math.abs(value*span+offset-target);
+    if(distance<nearest){nearest=distance;result=(target-offset)/span;guide=target;}
+   }
+   stage.classList.toggle('short-guide-'+axis,guide!==null);
+   if(guide!==null)stage.style.setProperty('--text-guide-'+axis,guide/span*100+'%');
+   return clamp(result,0,1);
   }
   stage.onpointermove=event=>{
    if(event.pointerId!==e.pointerId)return;
-   if(resize)layer.size=clamp(prior.size+(event.clientY-y)/rect.height,.02,.24);
-   else{
-    layer.x=snap(prior.x+(event.clientX-x)/rect.width,[.05,.5,.95]);
-    layer.y=snap(prior.y+(event.clientY-y)/rect.height,[.05,.5,.95]);
-    stage.classList.toggle('short-guide-x',[.05,.5,.95].includes(layer.x));stage.style.setProperty('--text-guide-x',layer.x*100+'%');
-    stage.classList.toggle('short-guide-y',[.05,.5,.95].includes(layer.y));stage.style.setProperty('--text-guide-y',layer.y*100+'%');
+   if(!moved&&Math.hypot(event.clientX-x,event.clientY-y)<2)return;
+   moved=true;
+   if(resize){
+    const dx=(event.clientX-x)*(resize.includes('w')?-1:1),dy=(event.clientY-y)*(resize.includes('n')?-1:1);
+    const delta=Math.abs(dx)>Math.abs(dy)?dx/Math.max(1,box.width)*prior.size:dy/rect.height;
+    layer.size=clamp(prior.size+delta,.02,.24);
+   }else{
+    const enabled=$('shortSnap').checked&&!event.altKey;
+    layer.x=snap(prior.x+(event.clientX-x)/rect.width,vx,offsetsX,rect.width,'x',enabled);
+    layer.y=snap(prior.y+(event.clientY-y)/rect.height,vy,offsetsY,rect.height,'y',enabled);
    }
    style(node,layer,rect.height);
   };
@@ -253,7 +372,18 @@
    if(event.pointerId!==e.pointerId||!drag)return;
    if(event.type!=='pointerup')Object.assign(layer,prior);
    drag=null;stage.onpointermove=stage.onpointerup=stage.onpointercancel=stage.onlostpointercapture=null;
-   stage.classList.remove('short-guide-x','short-guide-y');commit();
+   stage.classList.remove('short-guide-x','short-guide-y');
+   if(moved)commit();
+   else{
+    for(const other of art.children)other.classList.toggle('selected',other===node);
+    if(node.bitmap){node.bitmap.hidden=false;node.classList.add('exact-ready');}
+    node.focus({preventScroll:true});readout();
+    if(event.type==='pointerup'){
+     const at=performance.now();
+     if(lastClick?.id===layer.id&&at-lastClick.at<420){lastClick=null;editInline(node);}
+     else lastClick={id:layer.id,at};
+    }
+   }
   };
   stage.onpointerup=stage.onpointercancel=stage.onlostpointercapture=end;
  }
@@ -305,7 +435,7 @@
    track.append(block);
   }
  }
- window.textEditRunning=()=>Boolean(drag||trackDrag);
+ window.textEditRunning=()=>Boolean(drag||trackDrag||inline);
  window.textOverlays=()=>structuredClone(overlays);
  window.restoreTextOverlays=items=>{overlays=Array.isArray(items)?items:[];if(!item())active=overlays[0]?.id??null;paint();readout();};
  window.paintShortText=paint;

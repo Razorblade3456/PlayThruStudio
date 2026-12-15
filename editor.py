@@ -5,6 +5,7 @@ import json
 import math
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 import uuid
 
@@ -236,10 +237,14 @@ def natural_endings(studio,source,clips,scopes,progress):
                 break
 
 
-def blurred_frame(width,height,data):
+def blur_sigma(width,data):
     amount=float(data.get('blur',15))
     if not 1<=amount<=30:raise ValueError('Choose a blur intensity from 1 to 30.')
-    sigma=round(width*amount/600,2)
+    return round(width*amount/600,2)
+
+
+def blurred_frame(width,height,data):
+    sigma=blur_sigma(width,data)
     return (f'split[sharp][back];[back]scale={width}:{height}:force_original_aspect_ratio=increase:'
             f'force_divisible_by=2,crop={width}:{height},gblur=sigma={sigma},setsar=1[soft];'
             f'[sharp]scale={width}:{height}:force_original_aspect_ratio=decrease:'
@@ -320,6 +325,50 @@ def remaining_ranges(spans,cuts,duration):
     return ranges
 
 
+def copy_manual_edit(studio,source,data,start,end,width,height,audio,final,progress,cancel):
+    """Copy an effect-free edit when all of its requested cuts are safe keyframes."""
+    if (width,height)!=(source['width'],source['height']) or data.get('framing')=='blur':
+        return None
+    effects=('cuts','text_overlays','image_reveals','subtitle_enabled','reveal','sound','sounds','_sound_files')
+    if any(data.get(name) for name in effects) or data.get('volume',1)!=1 or data.get('picture_zoom',1)!=1:
+        return None
+    original_audio=source['audio']
+    if len(original_audio)>1 or (original_audio and audio!=original_audio[0]['index']):
+        return None
+    cuts=data.get('manual_cuts',[])
+    if not isinstance(cuts,list) or not all(isinstance(c,(tuple,list)) and len(c)==3 and c[2]==0 for c in cuts):
+        return None
+    clean=studio.cleaner_export
+    spans=remaining_ranges([(start,end)],[c[:2] for c in cuts],source['duration'])
+    if not spans:raise ValueError('The removals cover the entire selected clip.')
+    expected=sum(b-a for a,b in spans)
+    original=clean.metadata(studio,source['path'],cancel)['streams']
+    video=next((s for s in original if s['index']==source['video_index']),{})
+    if video.get('codec_name')!='h264' or video.get('pix_fmt')!='yuv420p' or video.get('sample_aspect_ratio') not in (None,'1:1'):
+        return None
+    with tempfile.TemporaryDirectory(prefix='manual-copy-',dir=final.parent) as folder:
+        work=Path(folder)
+        target=work/'clip.mp4'
+        try:
+            if spans==[(0,source['duration'])]:
+                info,_=clean.copy_recording(studio,source,original,target,progress,cancel)
+                joins=[]
+            else:
+                plan=clean.copy_plan(studio,source,spans,original,cancel)
+                if any(abs(item['start']-a)>.001 or abs(item['end']-b)>.001 for item,(a,b) in zip(plan,spans)):
+                    return None
+                info,_,_,joins,_=clean.copy_ranges(studio,source,original,spans,work,target,progress,cancel)
+            clean.validate_output(studio,target,info,expected,joins,cancel)
+        except ValueError:
+            return None
+        clean.check(cancel)
+        stat=source['path'].stat()
+        if (stat.st_size,stat.st_mtime_ns)!=source['revision']:
+            raise ValueError('The recording changed during export. Import it again.')
+        target.replace(final)
+    return float(info['format']['duration'])
+
+
 def cut_export(studio,result,data,progress,cancel=None):
     """Join retained ranges from the rendered clip, preserving its effect timing."""
     path=Path(result['path'])
@@ -331,16 +380,42 @@ def cut_export(studio,result,data,progress,cancel=None):
         hold=freeze_seconds(reveal)
         split=float(reveal.get('time',0))
         cuts=[]
-        for left,right in data['cuts']:
-            a,b=max(float(left),start)-start,min(float(right),end)-start
-            if b>a:cuts.append([a+(hold if a>split else 0),b+(hold if b>split else 0)])
+        fades={}
+        for group,manual in ((data.get('cuts',[]),False),(data.get('manual_cuts',[]),True)):
+            if not isinstance(group,list) or len(group)>40:raise ValueError('Use up to 40 removals of each type.')
+            for cut in group:
+                if not isinstance(cut,(list,tuple)) or len(cut)!=(3 if manual else 2):
+                    raise ValueError('Check the removal timestamps and transition.')
+                left,right=map(float,cut[:2])
+                if not math.isfinite(left) or not math.isfinite(right) or not 0<=left<right:
+                    raise ValueError('Check the removal timestamps.')
+                a,b=max(left,start)-start,min(right,end)-start
+                if b<=a:continue
+                # A Freeze at the beginning of a removed section belongs to that section.
+                a+=hold if a>split else 0
+                b+=hold if b>split else 0
+                cuts.append((a,b))
+                if manual:
+                    fade=float(cut[2])
+                    if not math.isfinite(fade) or not 0<=fade<=4:raise ValueError('Choose a fade from 0 to 4 seconds.')
+                    if fade:fades[a,b]=fade/2
         if not cuts:return result
-        spans=remaining_ranges([(0,info['duration'])],cuts,info['duration'])
+        spans=[(0,info['duration'])]
+        for a,b in cuts:
+            b=min(b,info['duration'])
+            if a<b:spans=remaining_ranges(spans,[(a,b)],info['duration'])
         if not spans:raise ValueError('The removals cover the entire selected clip.')
         progress(92,'Joining retained footage')
         filters=[];streams=[]
         for i,(a,b) in enumerate(spans):
-            filters.append(f'[0:v]trim=start={a}:end={b},setpts=PTS-STARTPTS[v{i}]')
+            length=b-a
+            incoming=fades.get((spans[i-1][1],a),0) if i else 0
+            outgoing=fades.get((b,spans[i+1][0]),0) if i+1<len(spans) else 0
+            fade_in,fade_out=min(incoming,length/2),min(outgoing,length/2)
+            video=f'[0:v]trim=start={a}:end={b},setpts=PTS-STARTPTS'
+            if fade_in:video+=f',fade=t=in:st=0:d={fade_in}'
+            if fade_out:video+=f',fade=t=out:st={length-fade_out}:d={fade_out}'
+            filters.append(video+f'[v{i}]')
             streams.append(f'[v{i}]')
             if info['audio']:
                 filters.append(f'[0:a]atrim=start={a}:end={b},asetpts=PTS-STARTPTS[a{i}]')
@@ -355,6 +430,9 @@ def cut_export(studio,result,data,progress,cancel=None):
         if has_audio and not checked['audio']:raise ValueError('The retained clip lost its audio track.')
         joins=[sum(durations[:i]) for i in range(1,len(durations))]
         info=studio.cleaner_export.metadata(studio,temporary,cancel)
+        if has_audio and data.get('manual_cuts'):
+            original=studio.cleaner_export.metadata(studio,path,cancel)
+            studio.cleaner_export.verify_audio(studio,temporary,info,original['streams'],cancel,check_sync=True)
         studio.cleaner_export.validate_output(studio,temporary,info,sum(durations),joins,cancel,.25)
         studio.cleaner_export.check(cancel)
         temporary.replace(path)

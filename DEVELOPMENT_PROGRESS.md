@@ -52,3 +52,24 @@ The checkpoint stores the Git history and the uncommitted Image Reveal work sepa
 - The controlled Cleaner run detected both references in three consecutive uncached scans, with identical boundaries, then replayed the cached results. A synthetic three-hour recording returned the expected loading screen near the end. The rotating, shifting, varying-brightness reference remained one continuous match. A new HTTP client reconnected to a running scan without duplicating the job and retrieved identical results after completion.
 - In Edge, imported AOT3 footage, stepped one original frame, and saved two separate 1920 × 1080 PNGs at 00:00:00.033. Both decoded successfully. Verified the context help, tutorial search and installed version display. Fixed the contextual Settings entry point to also load update information. Complete browser workflow and desktop-width coverage remain open. The optional Playwright suite was unavailable in this environment.
 - The updater was exercised with a disposable Git upstream. An in-app installation over authenticated GitHub transport remains untested.
+
+## Editor experience and quality of life
+
+### Editing controls and timeline
+
+- Moved clip creation, start and end marking, split, delete, history and export beside the frame controls. Added a single Help button that opens the existing searchable tutorials. Updated the editor tutorials with range selection, shortcuts and transitions.
+- Manual highlights can use the current marks or a Shift-dragged source range. The edited timeline keeps source splits and removals in the project and displays the shortened clock alongside source time. Instant cut is the default. Fade to Black uses half of the selected duration on each side of the join without adding frames. With Ripple Delete off, the source gap stays visible for editing. Playback and export still skip the removed footage.
+- Filmstrip zoom now reaches a two-second view on long recordings. It stays centered on the playhead where the source allows it. The strip requests only visible thumbnails, fills them progressively near the playhead, caches up to 96 in memory, and pauses new requests during playback or scrubbing.
+
+### Text, Image Reveal and export
+
+- Double-click a text box or choose Add Text to type on the video. Text supports four resize handles, arrow-key movement, line and letter spacing, and bold or italic formatting for selected words. Drag guides use the canvas edges, center lines and other visible text boxes. Alt bypasses the guides. The settled preview and export share the libass renderer.
+- Vertical Image Reveal now defaults to a sharp, fitted foreground over a blurred copy of the same image. Its background uses the gameplay blur-strength setting. The complete composition fades together.
+- Compatible effect-free manual edits use packet-verified Stream Copy. Other edits use the existing source-timed composition and a validated segment join. Cutting through an effect removes the part inside the cut. The remaining portions keep their source timing. Manual joins verify the output duration, audio alignment, decoded audio and playback near the cuts.
+
+### Validation
+
+- In Edge, imported an AOT3 recording of 76 minutes without a scan, created a 45-second highlight, split it at 5 and 10 seconds, removed the middle segment, and verified Undo and Redo. Set Fade to Black to 0.5 seconds and exported a 40.000-second, 1920 × 1080 clip with stereo AAC. FFmpeg decoded the complete export.
+- Verified direct two-line text entry, dragging a text box, displaying two independently positioned overlays, the 9:16 layout, and searching Help for split instructions. Checked both the compact and three-column layouts in Edge. On the long recording, maximum zoom showed the window from 4.000 to 6.000 seconds around the 5.000-second playhead and loaded live thumbnails. Set End placed the boundary at 5.000 seconds.
+- A controlled six-second edit took 0.829 seconds with packet-verified Stream Copy and 4.656 seconds with the render-and-join path in one paired run. The copied file measured 6.021 seconds, within one AAC packet of the requested length. A no-cut manual copy of the full 76-minute AOT3 recording took 14.515 seconds and retained its full duration. These are local measurements.
+- All 66 automated tests passed in 76.109 seconds. Regressions cover a keyframe-aligned edit, two ripple cuts, fade frames and audio timing, vertical Image Reveal background in preview and rendered pixels, both aspect ratios, and text placement in preview and export. JavaScript syntax, startup dependencies and Git whitespace checks passed. A long manual export with several effect layers and a complete browser interaction pass on a separate laptop and desktop remain unverified.

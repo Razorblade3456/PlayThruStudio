@@ -11,9 +11,11 @@ import numpy as np
 
 import frame_steps
 import image_reveal
+import editor
 import mascot
 import studio
 import subtitles
+import text_overlays
 
 
 class ImageRevealTest(unittest.TestCase):
@@ -85,6 +87,71 @@ class ImageRevealTest(unittest.TestCase):
         self.assertGreater(self.pixel(result['path'],1.25)[0],220)
         self.assertGreater(self.pixel(result['path'],1.75)[2],220)
         self.assertGreater(self.pixel(result['path'],3.05)[1],220)
+
+    def test_ripple_join_fades_keep_source_timed_effects(self):
+        payload=dict(start=0,end=4,layout='horizontal',framing='fit',audio=1,volume=0,
+            manual_cuts=[[1,2,.5],[3.2,3.5,0]],sound={'type':'Chime','time':2.6},
+            image_reveals=[dict(asset=self.red,start=1,end=1.6,fade=0),
+                           dict(asset=self.green,start=2.4,end=3.25,fade=0)])
+        before=self.source['path'].stat()
+        result=editor.cut_export(studio,studio.render(self.source,payload),payload,lambda *_:None)
+        self.assertAlmostEqual(result['duration'],2.7,delta=.05)
+        self.assertGreater(self.pixel(result['path'],.5)[0],220)
+        self.assertLess(self.pixel(result['path'],.96).max(),95)
+        self.assertLess(self.pixel(result['path'],1).max(),40)
+        self.assertGreater(self.pixel(result['path'],1.63)[1],220)
+        self.assertGreater(self.pixel(result['path'],2.35)[0],220)
+        self.assertLess(self.volume(result['path'],1.47),40)
+        self.assertGreater(self.volume(result['path'],1.64),250)
+        after=self.source['path'].stat()
+        self.assertEqual((before.st_size,before.st_mtime_ns),(after.st_size,after.st_mtime_ns))
+
+    def test_portrait_reveal_fills_background_by_default(self):
+        item=dict(asset=self.green,start=.5,end=2.5,fade=.15,fit='fit',x=.55,y=.47)
+        preview=image_reveal.preview(self.root,{**item,'layout':'vertical','blur_strength':15})
+        image=cv2.imdecode(np.frombuffer(base64.b64decode(preview['image']),np.uint8),cv2.IMREAD_COLOR)
+        self.assertGreater(image[20,180,1],220)
+        portrait=studio.render(self.source,dict(start=0,end=3,layout='vertical',audio=1,image_reveals=[item]))
+        frame=studio.run_cmd(self.ff+['-ss','1.2','-i',portrait['path'],'-frames:v','1','-c:v','png','-f','image2pipe','-'],
+                             check=True,capture_output=True).stdout
+        export=cv2.imdecode(np.frombuffer(frame,np.uint8),cv2.IMREAD_COLOR)
+        self.assertGreater(export[60,540,1],220)
+        self.assertGreater(export[960,540,1],220)
+        landscape=image_reveal.canvas(self.root,item,640,360)
+        self.assertEqual(landscape.shape[:2],(360,640))
+        self.assertGreater(landscape[180,320,1],220)
+
+    def test_manual_keyframe_cut_copies_original_frames(self):
+        path=self.root/'keyframes.mp4'
+        studio.run_cmd(self.ff+['-f','lavfi','-i','color=blue:s=1920x1080:r=12:d=4',
+            '-f','lavfi','-i','sine=frequency=720:sample_rate=48000:duration=4',
+            '-c:v','libx264','-preset','ultrafast','-g','12','-sc_threshold','0','-bf','0',
+            '-c:a','aac','-threads','2',str(path)],check=True)
+        source=studio.source_for(studio.import_source(path)['id'])
+        result=studio.render(source,dict(start=0,end=4,audio=1,manual_edit=True,manual_cuts=[[1,2,0]]))
+        self.assertTrue(result.get('manual_joined'))
+        self.assertAlmostEqual(result['duration'],3,delta=.045)
+        self.assertGreater(self.volume(result['path'],1.5),500)
+
+    def test_rich_text_preview_and_export_use_same_placement(self):
+        first=dict(text='Morning\nBrief',whole=True,x=.16,y=.25,align='left',spacing=1.35,tracking=.09,
+                   color='#ff0000',marks=[dict(start=0,end=7,bold=True),dict(start=8,end=13,italic=True)])
+        second=dict(text='Next',whole=True,x=.84,y=.70,align='right',size=.065,color='#00ff00')
+        preview=text_overlays.preview(studio,dict(layout='horizontal',overlay=first))
+        alpha=cv2.imdecode(np.frombuffer(base64.b64decode(preview['image']),np.uint8),cv2.IMREAD_UNCHANGED)[:,:,3]
+        result=studio.render(self.source,dict(start=0,end=1,audio=1,text_overlays=[first,second]))
+        raw=studio.run_cmd(self.ff+['-ss','0.5','-i',result['path'],'-frames:v','1','-c:v','png','-f','image2pipe','-'],
+                           check=True,capture_output=True).stdout
+        image=cv2.imdecode(np.frombuffer(raw,np.uint8),cv2.IMREAD_COLOR)
+        red=(image[:,:,2]>170)&(image[:,:,1]<45)
+        green=(image[:,:,1]>170)&(image[:,:,2]<45)
+        y,x=np.where(alpha>230)
+        ry,rx=np.where(red)
+        self.assertLess(abs(y.mean()-ry.mean()),12)
+        self.assertLess(abs(x.mean()-rx.mean()),12)
+        gy,gx=np.where(green)
+        self.assertGreater(gx.mean(),1300)
+        self.assertGreater(gy.mean(),680)
 
     def test_vfr_step_and_save_at_exact_timestamp(self):
         path=self.root/'vfr.mp4'

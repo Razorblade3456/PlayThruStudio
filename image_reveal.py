@@ -58,7 +58,7 @@ def number(row,name,default,low,high):
 def options(row):
     fit=row.get('fit','fit')
     if fit not in ('fit','fill'):raise ValueError('Choose Fit or Fill for Image Reveal.')
-    return dict(fit=fit,blur=row.get('blur') is True,x=number(row,'x',.5,0,1),
+    return dict(fit=fit,blur=row.get('blur',True) is True,x=number(row,'x',.5,0,1),
                 y=number(row,'y',.5,0,1),size=number(row,'size',1,.15,2.5))
 
 
@@ -76,14 +76,20 @@ def canvas(folder,row,w,h):
         if a>=c or b>=d:return
         # Render the viewport directly, avoiding an oversized intermediate when filling.
         m=np.array([[rw/iw,0,left-a],[0,rh/ih,top-b]],np.float64)
-        pixels=cv.warpAffine(image,m,(c-a,d-b),flags=cv.INTER_LINEAR)
+        pixels=cv.warpAffine(image,m,(c-a,d-b),flags=cv.INTER_LINEAR,borderMode=cv.BORDER_REPLICATE)
         alpha=pixels[:,:,3:4].astype(np.float32)/255
         target[b:d,a:c]=pixels[:,:,:3]*alpha+target[b:d,a:c]*(1-alpha)
     output=np.zeros((h,w,3),np.uint8)
     if cfg['blur'] and h>w:
+        from editor import blur_sigma
         place(output,'fill',1,.5,.5)
-        small=cv.resize(output,(max(1,w//8),max(1,h//8)),interpolation=cv.INTER_AREA)
-        output=cv.resize(cv.GaussianBlur(small,(0,0),max(1,w/400)),(w,h))
+        sigma=blur_sigma(w,{'blur':row.get('blur_strength',15)})
+        scale=min(1,4/max(4,sigma))
+        if scale<1:
+            small=cv.resize(output,(max(1,round(w*scale)),max(1,round(h*scale))),interpolation=cv.INTER_AREA)
+            output=cv.resize(cv.GaussianBlur(small,(0,0),sigma*scale,borderType=cv.BORDER_REPLICATE),(w,h))
+        else:
+            output=cv.GaussianBlur(output,(0,0),sigma,borderType=cv.BORDER_REPLICATE)
     place(output,cfg['fit'],cfg['size'],cfg['x'],cfg['y'])
     return output
 
@@ -111,13 +117,15 @@ def plan(data,start,end,hold=0):
         a=number(row,'start',0,0,1e8);b=number(row,'end',0,0,1e8)
         if b<=a:raise ValueError('Image Reveal must end after it starts.')
         if b<=start or a>=end:continue
+        if any(left<=max(a,start) and right>=min(b,end) for left,right,_ in data.get('manual_cuts',[])):
+            continue
         tail=row.get('tail') is True
         fades=number(row,'fade',.5,0,5)
         audio=row.get('audio','keep')
         if audio not in ('keep','fade','mute'):raise ValueError('Choose how Image Reveal handles audio.')
         left,right=clock(max(start,a)),clock(min(end,b))
         fade=min(fades,(right-left)/(1 if tail else 2))
-        timed.append(dict(row=row,a=left,b=right,fade=fade,tail=tail,audio=audio))
+        timed.append(dict(row={**row,'blur_strength':data.get('blur',15)},a=left,b=right,fade=fade,tail=tail,audio=audio))
         if tail:duration=min(duration,right)
     return [row for row in timed if row['a']<duration],duration
 

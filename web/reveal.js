@@ -90,7 +90,7 @@
   if(frame)cancelAnimationFrame(frame);frame=0;
   if(!source||!highlight||original||(!direct&&!liveProxy)||editVideo.hidden){layer.hidden=true;if(hold)window.cancelRevealHold();return;}
   const r=window.revealConfig(),position=relativeClock(),now=performance.now();
-  const freezing=r?.freeze&&!picking;
+  const freezing=r?.freeze&&!picking&&!window.segmentIsDeleted?.(settings().start+r.time);
   if(hold&&!freezing){hold=null;editVideo.play().catch(()=>{});}
   if(freezing&&position<r.time-.02){played=false;hold=null;}
   if(freezing&&!played&&!editVideo.paused&&!editVideo.seeking&&position>=r.time&&
