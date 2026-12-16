@@ -27,6 +27,9 @@ def export(studio,s,d,progress,cancel):
     w,h=(1080,1920) if layout=='vertical' else (1920,1080)
     size=float(m['size']);x=float(m['x']);y=float(m['y'])
     if not (.08<=size<=.6 and 0<=x<=1 and 0<=y<=1):raise ValueError('Invalid mascot placement.')
+    floating=float(m.get('flickFloat',0))
+    if not 0<=floating<=1:raise ValueError('Invalid Flick floating intensity.')
+    shifted=np.empty((128,128,4),dtype=sheet.dtype) if floating else None
     folder=studio.EXPORTS;folder.mkdir(parents=True,exist_ok=True)
     mid=uuid.uuid4().hex
     out=folder/(f'mascot_{mid[:10]}.'+('mov' if alpha else 'mp4'))
@@ -67,7 +70,18 @@ def export(studio,s,d,progress,cancel):
                 for j,index in enumerate(order[:math.ceil(output_duration*12)]):
                     if cancel.is_set():raise studio.ai_worker.Cancelled('Mascot export cancelled.')
                     row,col=divmod(index,12)
-                    p.stdin.write(sheet[row*128:(row+1)*128,col*128:(col+1)*128].tobytes())
+                    frame=sheet[row*128:(row+1)*128,col*128:(col+1)*128]
+                    if shifted is not None:
+                        # Match the preview's rounded, continuous 48-frame hover cycle.
+                        dy=math.floor(.5+floating*5*math.sin(j*2*math.pi/48))
+                        if dy:
+                            shifted.fill(0)
+                            if dy>0:
+                                shifted[dy:]=frame[:-dy]
+                            else:
+                                shifted[:dy]=frame[-dy:]
+                            frame=shifted
+                    p.stdin.write(frame.tobytes())
                     if j%12==0:progress(99*j/min(len(order),math.ceil(output_duration*12)),'Rendering mascot')
                 p.stdin.close()
                 if p.wait():raise ValueError('FFmpeg could not render the mascot.')

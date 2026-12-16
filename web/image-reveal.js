@@ -30,6 +30,10 @@
    <label>Reference audio<input data-reveal="mediaVolume" type="range" min="0" max="1" step=".01"></label>
   </div>
   <label>Gameplay volume during reveal<input data-reveal="originalVolume" type="range" min="0" max="1" step=".01"></label>
+  <div class="short-fields">
+   <label>Flick Reveal Reaction<select id="flickReaction" data-reveal="flickReaction"><option value="">None</option>${window.flickMascot.reactions.map(([id,name])=>`<option value="${id}">${name}</option>`).join('')}</select></label>
+   <label id="flickAimField" hidden>Flashlight aim<select id="flickAim" data-reveal="flickAim"><option value="highlight">Highlighted area</option><option value="media">Media focal point</option><option value="center">Frame center</option></select></label>
+  </div>
   <div class="cinema-tools"><button id="imageRevealHere" class="secondary">Start at playhead</button><button id="mediaRevealInspect">View reveal</button></div>
   <details><summary>Size and position</summary><div class="short-fields">
    <label>Media zoom (%)<input data-reveal="size" type="number" min="15" max="300" step="1"></label>
@@ -76,12 +80,13 @@
   if(!item)return;
   $('imageRevealStart').value=fmt(item.start,true);
   $('referenceVideoFields').hidden=item.kind!=='video';
+  $('flickAimField').hidden=item.flickReaction!=='flashlight';
   for(const input of inputs){
    const field=input.dataset.reveal;
    if(input.type==='checkbox')input.checked=item[field];
    else if(field==='duration')input.value=+(item.end-item.start).toFixed(3);
    else if(['size','x','y'].includes(field))input.value=+(item[field]*100).toFixed(2);
-   else input.value=item[field]??(field==='originalVolume'?1:0);
+   else input.value=item[field]??({originalVolume:1,flickReaction:'',flickAim:'highlight'}[field]??0);
   }
  }
  function choose(layer,seek=false){
@@ -92,7 +97,7 @@
   }
   read();paint();if(view)draw(view.origin,view.span);
  }
- function commit(){read();paint();checkpoint();tracks();}
+ function commit(){read();paint();checkpoint();tracks();window.repaintMascot?.();}
  function validRange(start,end){
   return Number.isFinite(start)&&Number.isFinite(end)&&start>=0&&end<=source.duration+.001&&end-start>=.099;
  }
@@ -101,7 +106,7 @@
   if(!Number.isFinite(time)||time<0||time>source.duration-.1)return false;
   item.start=time;item.end=Math.min(source.duration,time+length);return true;
  }
- button.onclick=()=>{panel.open=!panel.open;if(panel.open)panel.scrollIntoView({block:'nearest'});controls();};
+ button.onclick=()=>{panel.open=!panel.open;controls();if(panel.open)panel.querySelector('summary').focus({preventScroll:true});};
  panel.ontoggle=controls;
  $('imageRevealSelect').onchange=()=>choose(layers.find(layer=>layer.id===$('imageRevealSelect').value));
  $('imageRevealImport').onclick=()=>{replace=false;$('imageRevealFile').click();};

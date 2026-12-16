@@ -71,7 +71,13 @@
    const [volume,b]=field('Volume',c.volume,{type:'range',min:'0',max:'1',step:'.01'});
    a.onchange=()=>{if(Number.isFinite(a.valueAsNumber)){c.time=a.valueAsNumber;checkpoint();tracks();}};
    b.onchange=()=>{c.volume=b.valueAsNumber;checkpoint();};
-   line.append(c.name,time,volume,control('Remove',()=>{stop();cues.splice(i,1);drawPlaced();checkpoint();tracks();}));placed.append(line);
+   const audition=control('Listen',()=>{
+    const audio=new Audio('/sound-media/'+c.id);
+    audio.volume=c.volume;
+    audio.play().catch(error=>notice(error.message,true));
+   });
+   const locate=control('Go to cue',()=>seekTimeline(settings().start+c.time));
+   line.append(c.name,time,volume,audition,locate,control('Remove',()=>{stop();cues.splice(i,1);drawPlaced();checkpoint();tracks();}));placed.append(line);
   }
  }
  async function mutate(data){try{entries=await api('sound-library',data);draw();return true;}catch(e){$('soundStatus').textContent=e.message;return false;}}
@@ -84,7 +90,7 @@
    const star=control(item.favorite?'★':'☆',()=>write(!item.favorite));star.setAttribute('aria-label',item.favorite?'Remove from favorites':'Mark as favorite');
    const add=control('Add at playhead',()=>{
     if(cues.length>=24){$('soundStatus').textContent='This clip already has 24 placed sounds.';return;}
-    const time=Math.max(0,Math.min(settings().end-settings().start-.01,relativeClock()));
+    const s=settings(),time=Math.max(0,Math.min(s.end-s.start-.01,timelineClock()-s.start));
     cues.push({id:item.id,name:item.name,time,volume:.8,duration:item.duration});drawPlaced();checkpoint();tracks();$('soundStatus').textContent=item.name+' added at '+fmt(time,true)+'.';
    });add.disabled=!valid()||busy;
    line.append(name,category,star,control('Save',()=>write(item.favorite)),control('Play',()=>{

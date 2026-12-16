@@ -170,3 +170,26 @@ a:focus-visible, [role=slider]:focus-visible {outline-color:var(--focus)}
  .editor:has(.live-inspector details[open]) .sticky-preview .player {height:min(27vh,310px)}
  .editor:has(.live-inspector details[open]) .sticky-preview #previewFilmstrip {height:48px}
 }
+/* Keep the insertion action attached to its selected reaction. */
+#msLibrary {
+ display:grid;
+ grid-template-columns:repeat(auto-fit,minmax(min(100%,86px),1fr));
+ gap:5px;
+ margin-block:8px;
+}
+#msLibrary .mascot-motion-card {display:flex;flex-direction:column;gap:3px;min-width:0}
+#msLibrary button {width:100%;padding:4px;line-height:1.15;white-space:normal}
+#msLibrary button canvas {height:auto;max-width:42px}
+#msLibrary button[aria-pressed=true] {background:var(--hover,var(--panel));outline:1px solid var(--accent)}
+.sticky-preview .edit-actions button,.sticky-preview .preview-actions button {padding:5px 7px}
+@media(min-width:1050px) {
+ .workspace>.candidates,.workspace>.export {position:sticky;top:6px;max-height:calc(100dvh - 12px);overflow:auto;scrollbar-width:thin}
+ .export>.live-inspector {max-height:none;overflow:visible}
+ #msLibrary {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(min-width:1600px) {
+ #msLibrary {grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:620px) {
+ .sticky-preview .player {height:min(27dvh,220px)}
+}

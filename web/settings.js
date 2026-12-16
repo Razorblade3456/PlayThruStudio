@@ -35,10 +35,10 @@
   'Enable Reveal Effect. Select an area in the preview and set the start time. Adjust zoom and duration, then play through it.',
   'Use a short freeze only when it adds time to read or inspect a detail.','A freeze adds time to the export. Review timed overlays on both sides of it.'],
  ['image','Media Reveal','Fade from gameplay into an image or reference video.',
-  'Choose Media Reveal and add an image or reference video. Set the start with the playhead. Set fade, duration and audio. Drag its block to move it or pull either edge to trim it.',
+  'Choose Media Reveal and add an image or reference video. Set the start with the playhead, then set fade, duration and audio. Choose a Flick Reveal Reaction if you want him to react when the reveal starts.',
   'Start with Fit, a half-second fade and continued game audio. Wide images use the same blur strength as the gameplay background in vertical clips.','End clip with reference stops the clip at that reveal’s end. Video audio starts muted. Set reference start and end, then raise its volume if you want it in the export.'],
  ['mascot','Mascot Studio','Add an animated mascot or timed reaction.',
-  'Open Mascot Studio and pick a pose. Generate the preview, position the mascot and add an event at the playhead. Review before export.',
+  'Open Mascot Studio, select a mascot and enable it. Drag it into position and insert reactions at the playhead. Flick animation lets you set idle frequency, hover and automatic reveal reactions.',
   'Keep the mascot away from captions and important game UI.','Use normal export to keep the gameplay. The transparent option exports the mascot animation on its own.'],
  ['sound','Sound Library','Import, audition and place sound effects.',
   'In Sound Library, import an audio file or open Extract Audio from Video. Open a video, mark Start and End, preview the selection, and save it as a named WAV.',
@@ -156,7 +156,7 @@
  inspector.append(zoomLabel);
  const timelineDock=document.createElement('div');timelineDock.className='timeline-edit-tracks';
  document.querySelector('.sticky-preview').after(timelineDock);
- for(const selector of ['.cleaner-review-tools','.edit-actions','[aria-label="Preview actions"]','#editTransport',
+ for(const selector of ['.cleaner-review-tools','#editTransport',
      '.filmstrip-scroll','.preview-timeline-tools','#editedLane','.short-track']){
   for(const node of document.querySelectorAll('.sticky-preview '+selector))timelineDock.append(node);
  }

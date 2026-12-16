@@ -88,6 +88,23 @@ class ImageRevealTest(unittest.TestCase):
         self.assertGreater(self.pixel(result['path'],1.75)[2],220)
         self.assertGreater(self.pixel(result['path'],3.05)[1],220)
 
+    def test_flick_hover_preserves_alpha_and_animation_frame_order(self):
+        atlas=np.zeros((128,1536,4),np.uint8)
+        atlas[22:25,10:14]=[20,40,80,160]
+        atlas[22:25,138:142]=[30,50,90,200]
+        _,encoded=cv2.imencode('.png',atlas)
+        payload=dict(start=0,end=4,mascot=dict(
+            atlas=base64.b64encode(encoded).decode(),frames=[0,1]*24,
+            size=.2,x=0,y=1,transparent=True,flickFloat=1))
+        result=mascot.export(studio,self.source,payload,lambda *_:None,threading.Event())
+        raw=studio.run_cmd(self.ff+['-i',result['path'],'-pix_fmt','bgra','-f','rawvideo','-'],
+                           check=True,capture_output=True).stdout
+        frames=np.frombuffer(raw,np.uint8).reshape(48,128,128,4)
+        for index,y,opacity in [(0,22,160),(1,23,200),(12,27,160),(24,22,160),(36,17,160)]:
+            rows,columns=np.where(frames[index,:,:,3])
+            self.assertEqual((rows.min(),rows.max(),columns.min(),columns.max()),(y,y+2,10,13))
+            self.assertTrue(np.all(frames[index,rows,columns,3]==opacity))
+
     def test_ripple_join_fades_keep_source_timed_effects(self):
         payload=dict(start=0,end=4,layout='horizontal',framing='fit',audio=1,volume=0,
             manual_cuts=[[1,2,.5],[3.2,3.5,0]],sound={'type':'Chime','time':2.6},
