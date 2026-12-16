@@ -121,6 +121,50 @@ class ImageRevealTest(unittest.TestCase):
         self.assertEqual(landscape.shape[:2],(360,640))
         self.assertGreater(landscape[180,320,1],220)
 
+    def test_video_reveal_uses_trimmed_reference_and_optional_audio(self):
+        reference=self.root/'reference.mp4'
+        studio.run_cmd(self.ff+['-f','lavfi','-i','color=red:s=320x180:r=30:d=1',
+            '-f','lavfi','-i','color=lime:s=320x180:r=30:d=1',
+            '-f','lavfi','-i','sine=frequency=500:sample_rate=48000:duration=2',
+            '-filter_complex','[0:v][1:v]concat=n=2:v=1:a=0[v]','-map','[v]','-map','2:a',
+            '-c:v','libx264','-c:a','aac','-threads','2',str(reference)],check=True)
+        imported=image_reveal.store_video(studio,reference)
+        saved=image_reveal.video_asset(self.root,imported['asset'])
+        self.assertEqual(saved['path'],reference)
+        with patch.object(studio,'CACHE',self.root/'cache'):
+            proxy=image_reveal.video_proxy(studio,{**imported,'mediaStart':1.2,'mediaEnd':1.8})
+            self.assertAlmostEqual(studio.probe(studio.MEDIA[proxy['media']])['duration'],.6,delta=.055)
+        layer={**imported,'start':.5,'end':2.7,'mediaStart':1.2,'mediaEnd':1.8,
+               'fade':.25,'originalVolume':0,'mediaVolume':.8}
+        result=studio.render(self.source,dict(start=0,end=3,layout='vertical',audio='none',image_reveals=[layer]))
+        self.assertAlmostEqual(result['duration'],3,delta=.055)
+        self.assertGreater(self.pixel(result['path'],.25)[0],200)
+        self.assertGreater(self.pixel(result['path'],1.05)[1],210)
+        self.assertGreater(self.pixel(result['path'],2.1)[1],210)
+        self.assertGreater(self.volume(result['path'],.88),250)
+        self.assertLess(self.volume(result['path'],1.6),30)
+        self.assertGreater(self.pixel(result['path'],2.88)[0],200)
+
+    def test_extract_sound_library_wav_from_video(self):
+        source=dict(self.source,id=studio.import_source(self.source['path'])['id'])
+        entries=editor.sound_library(studio,dict(action='extract',source=source['id'],
+                                                  start=.45,end=1.35,name='Reference sound'))
+        sound=entries[0]
+        self.assertAlmostEqual(sound['duration'],.9,places=3)
+        output=editor.sound_path(self.root,sound['id'])
+        self.assertEqual(output.suffix,'.wav')
+        self.assertGreater(self.volume(str(output),.2),300)
+        listed=editor.sound_library(studio,{**sound,'action':'edit','category':'Effects','favorite':True})
+        self.assertTrue(listed[0]['favorite'])
+
+    def test_numeric_type_size_keeps_same_output_pixels_between_layouts(self):
+        data=dict(text_overlays=[dict(text='Headline',whole=True,pointSize=24)])
+        for width,height in [(1920,1080),(1080,1920)]:
+            script=text_overlays.script(data,width,height,0,2)
+            self.assertIn('Style: Text0,Arial,81.000,',script)
+        old=dict(text_overlays=[dict(text='Legacy',whole=True,size=.075)])
+        self.assertIn('Style: Text0,Arial,144.000,',text_overlays.script(old,1080,1920,0,2))
+
     def test_legacy_reveal_zoom_clamps_in_preview_and_vertical_export(self):
         image=np.zeros((100,160,3),np.uint8)
         image[:,:80]=(0,0,235)

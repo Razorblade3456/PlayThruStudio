@@ -66,7 +66,8 @@ def script(data,width,height,start,end,hold=0):
         b+=hold if b>split else 0
         font=item.get('font','Arial')
         if font not in FONTS:raise ValueError('Choose a supported overlay font.')
-        size=number(item,'size',.075,.02,.24)*height
+        size=(number(item,'pointSize',24,6,144)/320*min(width,height) if item.get('pointSize') is not None
+              else number(item,'size',.075,.02,.24)*height)
         x=number(item,'x',.5,0,1)*width;y=number(item,'y',.22,0,1)*height
         alignment={'left':4,'center':5,'right':6}.get(item.get('align'),5)
         spacing=number(item,'spacing',1.15,.8,2)

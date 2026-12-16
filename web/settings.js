@@ -34,14 +34,14 @@
  ['reveal','Reveal Effect','Guide attention to an area with zoom, an outline or a freeze.',
   'Enable Reveal Effect. Select an area in the preview and set the start time. Adjust zoom and duration, then play through it.',
   'Use a short freeze only when it adds time to read or inspect a detail.','A freeze adds time to the export. Review timed overlays on both sides of it.'],
- ['image','Image Reveal','Fade from gameplay into an imported picture.',
-  'Choose Image Reveal, then Add image. Set the start with the playhead. Set fade, duration and audio. Drag its block to move it or pull either edge to trim it.',
-  'Start with Fit, a half-second fade and continued game audio. Wide images use the same blur strength as the gameplay background in vertical clips.','End clip with image stops the clip at that reveal’s end. Use Fade back to footage to continue.'],
+ ['image','Media Reveal','Fade from gameplay into an image or reference video.',
+  'Choose Media Reveal and add an image or reference video. Set the start with the playhead. Set fade, duration and audio. Drag its block to move it or pull either edge to trim it.',
+  'Start with Fit, a half-second fade and continued game audio. Wide images use the same blur strength as the gameplay background in vertical clips.','End clip with reference stops the clip at that reveal’s end. Video audio starts muted. Set reference start and end, then raise its volume if you want it in the export.'],
  ['mascot','Mascot Studio','Add an animated mascot or timed reaction.',
   'Open Mascot Studio and pick a pose. Generate the preview, position the mascot and add an event at the playhead. Review before export.',
   'Keep the mascot away from captions and important game UI.','Use normal export to keep the gameplay. The transparent option exports the mascot animation on its own.'],
  ['sound','Sound Library','Import, audition and place sound effects.',
-  'Open Sound Library, import an audio file and audition it. Place it at the playhead and adjust its level.',
+  'In Sound Library, import an audio file or open Extract Audio from Video. Open a video, mark Start and End, preview the selection, and save it as a named WAV.',
   'Listen at normal volume after mixing sound with game audio.','If a cue lands outside the clip, move its timing or extend the clip.'],
  ['export','Exporting Videos','Save a finished clip or the full cleaned recording.',
   'For a Short, select framing and use Export selected clip. For the full recording, use the export box in Footage Cleaner and review the expected duration.',
@@ -148,4 +148,22 @@
   $('updateNotify').onchange=()=>localStorage.setItem('studio.update.notify',$('updateNotify').checked?'yes':'no');
   if($('updateNotify').checked)setTimeout(()=>check(true),3500);
  }catch{}
+ const inspector=document.createElement('section');inspector.className='live-inspector';
+ const heading=document.createElement('h3');heading.textContent='Editing tools';inspector.append(heading);
+ const panels=['textToolPanel','mediaRevealPanel','revealToolPanel','mascotStudio','subtitlePanel','audioSettings'];
+ for(const id of panels){const panel=$(id);if(panel)inspector.append(panel);}
+ const zoomLabel=$('editPictureZoom').parentElement;
+ inspector.append(zoomLabel);
+ const timelineDock=document.createElement('div');timelineDock.className='timeline-edit-tracks';
+ document.querySelector('.sticky-preview').after(timelineDock);
+ for(const selector of ['.cleaner-review-tools','.edit-actions','[aria-label="Preview actions"]','#editTransport',
+     '.filmstrip-scroll','.preview-timeline-tools','#editedLane','.short-track']){
+  for(const node of document.querySelectorAll('.sticky-preview '+selector))timelineDock.append(node);
+ }
+ const wide=matchMedia('(min-width:1050px)');
+ function dockTools(){
+  if(wide.matches)document.querySelector('.workspace>.export .panel-head').after(inspector);
+  else document.querySelector('.workspace>.editor').append(inspector);
+ }
+ wide.addEventListener('change',dockTools);dockTools();
 })();

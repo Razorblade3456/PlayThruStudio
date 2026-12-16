@@ -136,3 +136,37 @@ a:focus-visible, [role=slider]:focus-visible {outline-color:var(--focus)}
 @media(prefers-reduced-motion:reduce) {
  button {transition:none}
 }
+
+:root[data-theme="arcade"] #profile {color:var(--text)}
+:root[data-theme="arcade"] .feature-panel>summary::before,
+:root[data-theme="arcade"] .feature-panel>summary::after {color:var(--accent)}
+.filmstrip-grip[role="slider"] {transition:none;transform:none}
+#previewFilmstrip.has-snap-guide::after {
+ content:"";position:absolute;top:0;bottom:0;left:var(--snap-x);width:2px;
+ background:#ffd172;box-shadow:0 0 0 1px #39270e;z-index:10;pointer-events:none;
+}
+#previewFilmstrip .clip-block:not(.is-selected) {border-style:dashed;cursor:crosshair}
+#previewFilmstrip .clip-block.is-selected {border-color:#f2bf62;cursor:grab}
+.image-reveal-stage canvas {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.sound-track .short-block {background:#43594e;border-color:#99c7a8}
+.sound-extraction {margin-block:.7rem}
+.cleaner-review-tools .cleaner-export-box {width:100%;padding:6px 8px;margin:0}
+.cleaner-review-tools .cleaner-export-box h3,
+.cleaner-review-tools #cleanerExportHint {display:none}
+.cleaner-review-tools .cleaner-export-plan {margin:0 0 6px}
+.workspace>.editor {overflow:visible;align-self:stretch}
+.workspace:has(.live-inspector details[open]:not(#subtitlePanel)) .sticky-preview .player {height:min(31vh,360px)}
+.timeline-edit-tracks {scroll-margin-top:calc(min(31vh,360px) + 155px)}
+.timeline-edit-tracks .short-block {scroll-margin-block-start:calc(min(31vh,360px) + 155px)}
+.live-inspector {margin-block:.75rem;min-width:0}
+.live-inspector>details {margin-block:6px}
+.live-inspector>label {margin-block:12px}
+.live-inspector :is(input,select,textarea,button) {scroll-margin-top:calc(min(36vh,310px) + 160px)}
+@media(min-width:1050px) {
+ .export>.live-inspector {max-height:55vh;overflow:auto;padding:6px 5px 8px 1px;scrollbar-width:thin}
+ .export>.live-inspector .cinema-tools label {min-width:0;flex:1 1 90px}
+}
+@media(max-width:1049px) {
+ .editor:has(.live-inspector details[open]) .sticky-preview .player {height:min(27vh,310px)}
+ .editor:has(.live-inspector details[open]) .sticky-preview #previewFilmstrip {height:48px}
+}

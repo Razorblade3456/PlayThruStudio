@@ -22,13 +22,17 @@
   <label class="subtitle-toggle"><input type="checkbox" id="cleanerAutoAdvance" checked> Auto-advance</label>
  </div>`;
  $('editTransport').before(reviewTools);
+ const exportBox=$('cleanerExportBox'),exportHome=document.createComment('Full recording export');
+ exportBox.before(exportHome);
  $('negativeUndo').textContent='↶ Undo';$('cleanerUndoSlot').replaceWith($('negativeUndo'));
  const reviewOrder=()=>[...regions].sort((a,b)=>a.start-b.start||a.end-b.end);
  const stateFor=region=>selected(region)>=0?'confirmed':region.rejected?'rejected':'unreviewed';
  const stateLabel={confirmed:'Confirmed',rejected:'Rejected · Keep footage',unreviewed:'Unreviewed'};
  function updateReview(){
   const ordered=reviewOrder(),index=ordered.indexOf(activeMatch);
-  reviewTools.hidden=!ordered.length&&!history.length;
+  reviewTools.hidden=!ordered.length&&!history.length&&!cuts.length;
+  if(reviewTools.hidden){if(exportBox.parentElement===reviewTools)exportHome.after(exportBox);}
+  else if(exportBox.parentElement!==reviewTools)reviewTools.append(exportBox);
   $('cleanerMatchPosition').textContent=index<0?ordered.length+' matches':'Match '+(index+1)+' of '+ordered.length;
   $('cleanerMatchDetails').textContent=index<0?'':[
    activeMatch.label,activeMatch.score==null?'':Math.round(activeMatch.score*100)+'% match',
@@ -334,13 +338,15 @@
     :'Cuts at frame boundaries and re-encodes the retained video. All recording audio tracks are included.';
   if(!source){$('cleanerExportPlan').textContent='Import a recording to see the export plan.';return;}
   const {covered,remaining}=exportPlan();
-  $('cleanerExportPlan').textContent='Original '+cleanerTime(source.duration)+' · '+cuts.length+' selected · Remove '+cleanerTime(covered)
+  $('cleanerExportPlan').textContent=cuts.length+' confirmed removals · Remove '+cleanerTime(covered)
    +' · Expected '+cleanerTime(remaining)+' · '+cleanerExportMode.selectedOptions[0].textContent;
-  $('cleanerExport').textContent=cuts.length?'Export full recording with cuts':'Export full recording';
+  $('cleanerExport').textContent='Export Cleaned Recording';
  }
  cleanerExportMode.onchange=exportHint;exportHint();
  $('jumpCleanerExport').onclick=event=>{
-  event.preventDefault();$('cleanerPanel').open=true;$('cleanerExportBox').scrollIntoView({block:'center'});
+  event.preventDefault();
+  if(exportBox.parentElement!==reviewTools)$('cleanerPanel').open=true;
+  exportBox.scrollIntoView({block:'center'});
  };
  $('cleanerExport').onclick=()=>{
   if(!source||busy)return;

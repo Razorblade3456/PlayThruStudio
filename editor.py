@@ -72,7 +72,7 @@ def projects(folder,data):
         tmp=path.with_suffix('.partial')
         tmp.write_text(json.dumps(entries),encoding='utf8');tmp.replace(path)
     return entries
-def add_sound(args, data, duration, audio_index, effect_index, dry_gain=""):
+def add_sound(args, data, duration, audio_index, effect_index, dry_gain="", reference=()):
     """Apply the inserted silence and mix cues without extra media files."""
     reveal=data.get('reveal') or {}
     hold=freeze_seconds(reveal)
@@ -87,22 +87,28 @@ def add_sound(args, data, duration, audio_index, effect_index, dry_gain=""):
         if frequency is None:raise ValueError('Choose a supported sound effect.')
         cues.append(f"if(between(t,{start},{start+.18}),0.125*sin(2*PI*{frequency}*(t-{start}))*min(1,max(0,({start+.18}-t)/.14)),0)")
     placed=data.get('_sound_files',[])
-    if not cues and not placed and not (audio_index and (hold or dry_gain)):return
+    if not cues and not placed and not reference and not (audio_index and (hold or dry_gain)):return
     filters=[];mix=[];inputs=[]
     src=max(i for i,arg in enumerate(args) if arg=='-i')+2
     if cues:
         signal='+'.join(cues)
         inputs+=['-f','lavfi','-i',f"aevalsrc='{signal}':s=48000:d={duration}"]
         mix.append(f'[{effect_index}:a]')
-    for index,(path,start,volume) in enumerate(placed,effect_index+len(mix)):
+    for index,item in enumerate(placed,effect_index+len(mix)):
+        path,start,volume=item[:3]
+        limit=item[3] if len(item)>3 else None
         if start>split:start+=hold
         if not 0<=start<duration:continue
         lane=f'custom{index}'
         input_no=effect_index+len(mix)
         inputs+=['-i',str(path)]
-        filters.append(f'[{input_no}:a]asetpts=PTS-STARTPTS,volume={volume},adelay={round(start*1000)}:all=1,apad=whole_dur={duration}[{lane}]')
+        trim=f'atrim=duration={limit},' if limit else ''
+        filters.append(f'[{input_no}:a]{trim}asetpts=PTS-STARTPTS,volume={volume},adelay={round(start*1000)}:all=1,apad=whole_dur={duration}[{lane}]')
         mix.append(f'[{lane}]')
     args[src:src]=inputs
+    for expression,label in reference:
+        filters.append(f'{expression}[{label}]')
+        mix.append(f'[{label}]')
     if audio_index:
         args[args.index(audio_index)]='[mixed]'
         if '-af' in args:
@@ -257,6 +263,28 @@ def sound_path(root,identifier):
     return next((p for p in (root/'sounds').glob(identifier+'.*') if p.suffix in ('.mp3','.wav','.ogg','.m4a')),None)
 
 
+def extract_wave(studio,source,data,path):
+    import wave
+    try:start,end=float(data['start']),float(data['end'])
+    except (ValueError,TypeError,KeyError) as exc:
+        raise ValueError('Enter valid audio start and end times.') from exc
+    if not 0<=start<end<=source['duration']+.001 or not .05<=end-start<=300:
+        raise ValueError('Choose an audio range from 0.05 seconds to five minutes.')
+    if not source['audio']:raise ValueError('This video has no audio tracks.')
+    track=next((a for a in source['audio'] if a['default']),source['audio'][0])
+    try:
+        studio.run_cmd([studio.tool('ffmpeg'),'-v','error','-nostdin','-y','-ss',str(start),
+            '-i',str(source['path']),'-map',f"0:{track['index']}",'-vn','-t',str(end-start),
+            '-c:a','pcm_s16le','-ar','48000','-ac','2','-f','wav',str(path)],capture_output=True,timeout=45,check=True)
+        with wave.open(str(path),'rb') as audio:
+            duration=audio.getnframes()/audio.getframerate()
+        if abs(duration-(end-start))>.12 or duration<=0:
+            raise ValueError('The selected range extends past the video’s audio.')
+    except (wave.Error,subprocess.SubprocessError,OSError) as exc:
+        raise ValueError('Could not extract playable audio from this video.') from exc
+    return duration
+
+
 def sound_library(studio,data):
     root=studio.DATA
     folder=root/'sounds';catalog=folder/'library.json'
@@ -264,7 +292,20 @@ def sound_library(studio,data):
     action=data.get('action')
     if not action:return list(entries.values())
     identifier=data.get('id')
-    if action=='import':
+    added=None
+    if action=='extract':
+        name=str(data.get('name','')).strip()
+        if not 1<=len(name)<=80:raise ValueError('Enter a sound name up to 80 characters.')
+        source=studio.source_for(data.get('source'))
+        folder.mkdir(parents=True,exist_ok=True)
+        identifier=uuid.uuid4().hex
+        with tempfile.TemporaryDirectory(dir=folder) as work:
+            output=Path(work)/'sound.wav'
+            duration=extract_wave(studio,source,data,output)
+            added=folder/(identifier+'.wav')
+            output.replace(added)
+        entries[identifier]=dict(id=identifier,name=name,category='',favorite=False,duration=duration)
+    elif action=='import':
         suffix=Path(str(data.get('filename',''))).suffix.lower()
         if suffix not in ('.mp3','.wav','.ogg','.m4a'):raise ValueError('Use MP3, WAV, OGG or M4A.')
         raw=base64.b64decode(data['file'],validate=True)
@@ -282,7 +323,8 @@ def sound_library(studio,data):
         except (OSError,ValueError,KeyError,subprocess.SubprocessError):
             path.unlink(missing_ok=True)
             raise ValueError('Could not read this sound. Choose a supported audio file up to five minutes long.') from None
-        entries[identifier]=dict(id=identifier,name=Path(data['filename']).stem[:80],category='',favorite=False)
+        entries[identifier]=dict(id=identifier,name=Path(data['filename']).stem[:80],category='',favorite=False,
+                                 duration=float(info['format']['duration']))
     elif identifier not in entries:raise ValueError('This sound is no longer in the library.')
     elif action=='delete':
         # Keep assets used by existing projects and hide them from the library.
@@ -293,7 +335,13 @@ def sound_library(studio,data):
         entries[identifier].update(name=name,category=str(data.get('category','')).strip()[:60],favorite=data.get('favorite') is True)
     else:raise ValueError('Unknown sound library action.')
     tmp=catalog.with_suffix('.partial')
-    tmp.write_text(json.dumps(entries,ensure_ascii=False),encoding='utf8');tmp.replace(catalog)
+    try:
+        tmp.write_text(json.dumps(entries,ensure_ascii=False),encoding='utf8')
+        tmp.replace(catalog)
+    except OSError:
+        if added:added.unlink(missing_ok=True)
+        raise
+    finally:tmp.unlink(missing_ok=True)
     return list(entries.values())
 
 
@@ -305,7 +353,9 @@ def resolve_sounds(root,cues):
         time,volume=float(cue['time']),float(cue['volume'])
         if not path:raise ValueError('A placed sound file is missing.')
         if not math.isfinite(time) or not 0<=volume<=1:raise ValueError('Check sound times and volume.')
-        result.append((path,time,volume))
+        limit=float(cue['limit']) if cue.get('limit') is not None else None
+        if limit is not None and not .05<=limit<=300:raise ValueError('Check the placed sound duration.')
+        result.append((path,time,volume,limit))
     return result
 
 

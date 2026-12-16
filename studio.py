@@ -438,13 +438,14 @@ def render(s,data,preview=False,progress=lambda *a:None,cancel=None):
             if text:(Path(work)/'overlays.ass').write_text(text,encoding='utf-8-sig')
             if outline:(Path(work)/'reveal.ass').write_text(outline,encoding='utf-8-sig')
             if burn: (Path(work)/'captions.ass').write_text(subtitles.ass(editor.timed_subtitles(subtitle_doc,data),w,h),encoding='utf-8-sig')
+            effect_index=image_reveal.add_inputs(DATA,args,reveals,1)
             if reveals:
                 effects=image_reveal.filters(DATA,work,reveals,w,h,duration)
                 args[args.index('-map')+1]='[imageout]'
                 args+=['-filter_complex_threads','2','-filter_complex',
                        image_reveal.graph(f"[0:{s['video_index']}]{vf}",effects,suffix+'[imageout]')]
             else:args+=['-vf',vf+suffix,'-filter_threads','2']
-            if not preview:editor.add_sound(args,data,duration,f'0:{audio}' if audio is not None else None,1,image_reveal.audio_gain(reveals))
+            if not preview:editor.add_sound(args,data,duration,f'0:{audio}' if audio is not None else None,effect_index,image_reveal.audio_gain(reveals),image_reveal.reference_audio(reveals,duration))
             report=lambda t:progress(min(99,max(1,t/output_duration*100)), 'Encoding preview' if preview else 'Encoding high-quality MP4')
             if preview and data.get('quality') and os.name=='nt' and s['width']>=1920:
                 try:encode(['-hwaccel','d3d11va',*args],tmp,report,cwd=work)
@@ -620,6 +621,10 @@ def start_job(kind, data, previous=None):
     return {'job':jid}
 
 
+SOUND_LOCK=threading.Lock()
+REFERENCE_PREVIEW_LOCK=threading.Lock()
+
+
 def pick_file():
     code='import tkinter as t; from tkinter import filedialog; r=t.Tk(); r.withdraw(); r.attributes("-topmost", True); print(filedialog.askopenfilename(title="Import gameplay recording",filetypes=[("Gameplay recordings","*.mp4 *.mkv *.mov *.webm *.m4v"),("All files","*.*")])); r.destroy()'
     p=run_cmd([sys.executable,'-c',code],capture_output=True,text=True,encoding='utf-8',errors='replace',env={**os.environ,'PYTHONIOENCODING':'utf-8'})
@@ -666,7 +671,12 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/':
             b=(ROOT/'web'/'index.html').read_text(encoding='utf-8').replace('__SESSION_TOKEN__',TOKEN).encode(); self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self' data:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"); self.end_headers(); self.wfile.write(b); return
         if path in ('/style.css','/theme.css','/theme.js','/arcade.woff','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js','/cinematics.js','/mascot.js','/editor.js','/reveal.js','/editor-ui.js','/timeline-tools.js','/segments.js','/shorts-text.js','/image-reveal.js','/assistant.js','/settings.js','/sounds.js','/negative.js'): return self.send_file(ROOT/'web'/path[1:])
+        if path.startswith('/reveal-video/'):
+            try:source=image_reveal.video_asset(DATA,path.rsplit('/',1)[-1])
+            except ValueError:return self.send_error(404)
+            return self.send_file(source['path'])
         if path.startswith('/sound-media/'):
+
             sound=path.rsplit('/',1)[-1]
             file=editor.sound_path(DATA,sound)
             return self.send_file(file) if file else self.send_error(404)
@@ -798,6 +808,16 @@ class Handler(BaseHTTPRequestHandler):
                     else:raise ValueError('Download approval required.')
                 finally:BUSY.release()
             elif path=='/api/import': result=import_source(data.get('path',''))
+            elif path=='/api/reveal-video':
+                selected=data.get('path') or pick_file()
+                result=image_reveal.store_video(sys.modules[__name__],selected) if selected else {'cancelled':True}
+            elif path=='/api/reveal-video-proxy':
+                if not REFERENCE_PREVIEW_LOCK.acquire(blocking=False):
+                    raise ValueError('Wait for the current reference video preview.')
+                try:
+                    if STOPPING.is_set():raise ValueError('Studio is restarting.')
+                    result=image_reveal.video_proxy(sys.modules[__name__],data)
+                finally:REFERENCE_PREVIEW_LOCK.release()
             elif path=='/api/image-reveal-import':
                 result=image_reveal.store(DATA,data)
             elif path=='/api/image-reveal-preview':
@@ -824,8 +844,32 @@ class Handler(BaseHTTPRequestHandler):
                         tmp=path.with_suffix('.partial')
                         tmp.write_text(json.dumps(data),encoding='utf8');tmp.replace(path)
                     result=json.loads(path.read_text(encoding='utf8')) if path.exists() else {}
+            elif path=='/api/sound-video':
+                selected=data.get('path') or pick_file()
+                result=import_source(selected) if selected else {'cancelled':True}
+            elif path=='/api/sound-audition':
+                with SOUND_LOCK:
+                    if STOPPING.is_set():raise ValueError('Studio is restarting.')
+                    source=source_for(data.get('source'))
+                    CACHE.mkdir(parents=True,exist_ok=True)
+                    identifier=uuid.uuid4().hex
+                    target=CACHE/f'sound-audition-{identifier}.wav'
+                    try:editor.extract_wave(sys.modules[__name__],source,data,target)
+                    except Exception:
+                        target.unlink(missing_ok=True)
+                        raise
+                    with LOCK:
+                        MEDIA[identifier]=target
+                        previous=[(key,file) for key,file in MEDIA.items() if file.name.startswith('sound-audition-') and file.parent==CACHE]
+                        for key,file in previous[:-3]:
+                            MEDIA.pop(key,None)
+                            try:file.unlink(missing_ok=True)
+                            except OSError:pass
+                    result={'media':identifier}
             elif path=='/api/sound-library':
-                with LOCK:result=editor.sound_library(sys.modules[__name__],data)
+                with SOUND_LOCK:
+                    if STOPPING.is_set() and data:raise ValueError('Studio is restarting.')
+                    result=editor.sound_library(sys.modules[__name__],data)
             elif path=='/api/editor-projects':
                 with LOCK:
                     if 'edit' in data and STOPPING.is_set():raise ValueError('Studio is restarting. This edit could not be saved.')
@@ -857,9 +901,14 @@ class Handler(BaseHTTPRequestHandler):
                     if STOPPING.is_set() or not BUSY.acquire(blocking=False):
                         raise ValueError('Wait for the current job to finish before updating.')
                     try:
-                        with LOCK:
-                            UPDATE_JOB=git_updater.prepare(ROOT,DATA,UPDATE_PLAN,self.server.server_port)
-                            STOPPING.set()
+                        with contextlib.ExitStack() as operations:
+                            for gate in (SOUND_LOCK,REFERENCE_PREVIEW_LOCK):
+                                if not gate.acquire(blocking=False):
+                                    raise ValueError('Finish preparing audio and reference previews before updating.')
+                                operations.callback(gate.release)
+                            with LOCK:
+                                UPDATE_JOB=git_updater.prepare(ROOT,DATA,UPDATE_PLAN,self.server.server_port)
+                                STOPPING.set()
                     except Exception:
                         BUSY.release()
                         raise

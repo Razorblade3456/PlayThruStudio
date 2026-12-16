@@ -1,5 +1,8 @@
 'use strict';
 (()=>{
+ const sizes=[12,14,16,20,24,28,32,36,48,64,72];
+ let lastSize=24;
+ try{const saved=Number(localStorage.getItem('playthru.text.size'));if(saved>=6&&saved<=144)lastSize=saved;}catch{}
  const fonts=['Arial','Arial Black','Verdana','Georgia','Trebuchet MS'];
  const base={font:'Arial',size:.075,bold:true,italic:false,color:'#ffffff',outlineColor:'#000000',outline:.045,
   shadow:false,background:'#000000',opacity:0,align:'center',spacing:1.15,tracking:0,fadeIn:0,fadeOut:0,x:.5,y:.22};
@@ -15,7 +18,7 @@
  const art=document.createElement('div');art.className='short-text-art';stage.append(art);
  const bitmaps=new Map();
  let renderTimer=0,renderPending=null;
- const visualKey=layer=>JSON.stringify([layout,layer.text,layer.marks,...Object.keys(base).filter(key=>!key.startsWith('fade')).map(key=>layer[key])]);
+ const visualKey=layer=>JSON.stringify([layout,layer.text,layer.marks,layer.pointSize,...Object.keys(base).filter(key=>!key.startsWith('fade')).map(key=>layer[key])]);
  window.finishTextSampling=()=>{clearTimeout(renderTimer);renderTimer=0;return renderPending?.catch(()=>{});};
  function queuePreview(){
   clearTimeout(renderTimer);renderTimer=0;
@@ -37,7 +40,7 @@
    if(!drag&&!busy)paint();
   },150);
  }
- const panel=document.createElement('details');panel.className='short-text-panel';
+ const panel=document.createElement('details');panel.className='short-text-panel';panel.id='textToolPanel';
  panel.innerHTML=`<summary>On-screen text</summary>
  <div class="cinema-tools"><label>Text layer<select id="shortLayer"></select></label>
  <button id="shortDuplicate">Duplicate</button><button id="shortDelete">Delete</button><button id="shortUndo">Undo</button><button id="shortRedo">Redo</button>
@@ -48,7 +51,8 @@
  <div class="cinema-tools"><label>Style preset<select id="shortPreset"></select></label><button id="shortApply">Apply style</button><button id="shortSave">Save style</button></div>
  <div class="short-fields">
   <label>Font<select data-text="font">${fonts.map(f=>'<option>'+f+'</option>').join('')}</select></label>
-  <label>Size (% of frame height)<input type="number" data-text="size" data-scale="100" min="2" max="24" step=".1"></label>
+  <label>Font size<input id="shortFontSize" type="number" min="6" max="144" step="any" list="shortFontSizes"></label>
+  <datalist id="shortFontSizes">${sizes.map(size=>'<option value="'+size+'">').join('')}</datalist>
   <label>Alignment<select data-text="align"><option>left</option><option>center</option><option>right</option></select></label>
   <label>Text color<input type="color" data-text="color"></label>
   <label>Outline color<input type="color" data-text="outlineColor"></label>
@@ -99,6 +103,7 @@
   add.disabled=!source||!valid()||overlays.length>=24;
   if(!layer)return;
   $('shortBody').value=layer.text;
+  $('shortFontSize').value=layer.pointSize??Math.round(layer.size*320);
   for(const input of inputFields){
    const value=layer[input.dataset.text];
    if(input.type==='checkbox')input.checked=!!value;
@@ -121,7 +126,7 @@
  function addLayer(){
   if(add.disabled)return;
   const s=settings(),start=clamp(timelineClock(),s.start,Math.max(s.start,s.end-.25));
-  const layer={...base,id:crypto.randomUUID(),text:'Your text',start,end:Math.min(s.end,start+3),whole:false};
+  const layer={...base,pointSize:lastSize,id:crypto.randomUUID(),text:'Your text',start,end:Math.min(s.end,start+3),whole:false};
   overlays.push(layer);select(layer.id,true);commit();
   const node=[...art.children].find(child=>child.layer===layer);
   if(node&&!node.hidden)editInline(node);
@@ -200,16 +205,26 @@
  };
  $('shortApply').onclick=()=>{
   const name=$('shortPreset').value;
-  Object.assign(item(),base,builtins[name]||presets[name]||{});commit();
+  delete item().pointSize;Object.assign(item(),base,builtins[name]||presets[name]||{});commit();
  };
  $('shortSave').onclick=()=>{
   const name=prompt('Text style name')?.trim().slice(0,60);if(!name)return;
   if(Object.hasOwn(builtins,name))return notice('Choose a name different from the built-in styles.',true);
-  presets={...presets,[name]:Object.fromEntries(Object.keys(base).map(key=>[key,item()[key]]))};
+  presets={...presets,[name]:{...Object.fromEntries(Object.keys(base).map(key=>[key,item()[key]])),pointSize:item().pointSize}};
   try{localStorage.setItem('playthru.text.presets',JSON.stringify(presets));renderPresets();$('shortPreset').value=name;}
   catch{notice('Could not save the text style on this device.',true);}
  };
  $('shortSafe').onchange=()=>paint();
+ $('shortFontSize').oninput=event=>{
+  const input=event.target,layer=item();
+  if(layer&&input.validity.valid&&input.value){layer.pointSize=input.valueAsNumber;paint();}
+ };
+ $('shortFontSize').onchange=()=>{
+  if(!item()?.pointSize)return readout();
+  lastSize=item().pointSize;
+  try{localStorage.setItem('playthru.text.size',String(lastSize));}catch{}
+  commit();
+ };
  function layoutStage(){
   const ratio=layout==='vertical'?9/16:16/9;
   const height=Math.min(editPlayer.clientHeight,editPlayer.clientWidth/ratio);
@@ -217,7 +232,7 @@
   return height;
  }
  function style(node,layer,height){
-  const size=layer.size*height;
+  const size=layer.pointSize==null?layer.size*height:layer.pointSize/320*Math.min(height,height*(layout==='vertical'?9/16:16/9));
   Object.assign(node.style,{left:layer.x*100+'%',top:layer.y*100+'%',
    transform:'translate('+({left:'0',right:'-100',center:'-50'}[layer.align])+'%,-50%)',
    fontFamily:layer.font+',sans-serif',fontSize:size+'px',fontWeight:layer.bold?'700':'400',
@@ -330,7 +345,7 @@
   e.preventDefault();e.stopPropagation();
   const layer=node.layer,rect=stage.getBoundingClientRect(),box=node.getBoundingClientRect();
   if(!rect.width||!rect.height)return;
-  const x=e.clientX,y=e.clientY,prior={x:layer.x,y:layer.y,size:layer.size};
+  const x=e.clientX,y=e.clientY,prior={x:layer.x,y:layer.y,size:layer.size,pointSize:layer.pointSize};
   const anchorX=rect.left+layer.x*rect.width,anchorY=rect.top+layer.y*rect.height;
   const offsetsX=[box.left-anchorX,(box.left+box.right)/2-anchorX,box.right-anchorX];
   const offsetsY=[box.top-anchorY,(box.top+box.bottom)/2-anchorY,box.bottom-anchorY];
@@ -360,7 +375,8 @@
    if(resize){
     const dx=(event.clientX-x)*(resize.includes('w')?-1:1),dy=(event.clientY-y)*(resize.includes('n')?-1:1);
     const delta=Math.abs(dx)>Math.abs(dy)?dx/Math.max(1,box.width)*prior.size:dy/rect.height;
-    layer.size=clamp(prior.size+delta,.02,.24);
+    if(prior.pointSize!=null)layer.pointSize=clamp(Math.round(prior.pointSize*(1+delta/prior.size)),6,144);
+    else layer.size=clamp(prior.size+delta,.02,.24);
    }else{
     const enabled=$('shortSnap').checked&&!event.altKey;
     layer.x=snap(prior.x+(event.clientX-x)/rect.width,vx,offsetsX,rect.width,'x',enabled);
@@ -413,28 +429,34 @@
     if(e.button!==0)return;
     e.preventDefault();const scale=span/track.clientWidth,x=e.clientX,edge=e.target.dataset.edge;
     let start=a,end=b;
+    const points=window.timelineSnapPoints?.(o)||[];
     trackDrag=true;track.setPointerCapture(e.pointerId);
     track.onpointermove=event=>{
      const d=(event.clientX-x)*scale;
      if(edge==='start')start=clamp(a+d,0,b-.04);
      else if(edge==='end')end=clamp(b+d,a+.04,source.duration);
      else{start=clamp(a+d,0,Math.max(0,source.duration-(b-a)));end=start+b-a;}
+     [start,end]=window.snapTimelineRange?.(start,end,edge,scale,points)||[start,end];
+     if(end-start<.04){if(edge==='start')start=end-.04;else end=start+.04;window.clearTimelineSnap?.();}
      position(start,end);
     };
     const finish=event=>{
      if(!trackDrag)return;
      trackDrag=false;
-     if(event.type==='pointerup'&&Math.abs(event.clientX-x)>2){
+     const moved=event.type==='pointerup'&&Math.abs(event.clientX-x)>2;
+     if(moved){
       track.onpointermove(event);setTiming(o,start,end);
      }
+     window.clearTimelineSnap?.();
      track.onpointermove=track.onpointerup=track.onpointercancel=track.onlostpointercapture=null;
-     select(o.id,event.type==='pointerup');commit();
+     select(o.id,event.type==='pointerup'&&!moved);commit();
     };
     track.onpointerup=track.onpointercancel=track.onlostpointercapture=finish;
    };
    track.append(block);
   }
  }
+ window.textSnapRanges=()=>{const s=settings();return overlays.map(o=>({owner:o,a:o.whole?s.start:o.start,b:o.whole?s.end:o.end}));};
  window.textEditRunning=()=>Boolean(drag||trackDrag||inline);
  window.textOverlays=()=>structuredClone(overlays);
  window.restoreTextOverlays=items=>{overlays=Array.isArray(items)?items:[];if(!item())active=overlays[0]?.id??null;paint();readout();};

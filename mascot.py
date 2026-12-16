@@ -45,6 +45,7 @@ def export(studio,s,d,progress,cancel):
             vf=studio.editor.reveal_filter(vf,w,h,d,b-a)
             side=round(min(w,h)*size)
             base=f"[1:{s['video_index']}]{vf},setsar=1"
+            effect_index=image_reveal.add_inputs(studio.DATA,args,reveals,2)
             if reveals:base=image_reveal.graph(base,image_reveal.filters(studio.DATA,work,reveals,w,h,duration))
             graph=f"{base}[base];[0:v]scale={side}:{side}[sprite];[base][sprite]overlay=(W-w)*{x}:(H-h)*{y}"
             if d.get('subtitle_enabled'):
@@ -58,7 +59,7 @@ def export(studio,s,d,progress,cancel):
             args+=['-filter_complex_threads','2','-filter_complex',graph+'[out]','-map','[out]','-c:v','libx264','-threads','4','-crf','18','-pix_fmt','yuv420p']
             if track is not None and 'volume' in d:args+=['-af',f"volume={min(1,max(0,float(d['volume'])))}"]
             if track is not None:args+=['-map',f'1:{track}','-c:a','aac','-b:a','256k']
-        if not alpha:studio.editor.add_sound(args,d,duration,f'1:{track}' if track is not None else None,2,image_reveal.audio_gain(reveals))
+        if not alpha:studio.editor.add_sound(args,d,duration,f'1:{track}' if track is not None else None,effect_index,image_reveal.audio_gain(reveals),image_reveal.reference_audio(reveals,duration))
         args+=['-t',str(output_duration),str(tmp.resolve())]
         studio.activity.stage('FFmpeg','Rendering mascot' + (' with corrected subtitles' if d.get('subtitle_enabled') else ''))
         try:
