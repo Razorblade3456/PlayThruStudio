@@ -134,6 +134,10 @@
   finally{window.cleanerControls();}
  };
  window.thumbnailAvoid=()=>regions.filter(r=>!r.possible&&!r.rejected).map(r=>[r.start,r.end]);
+ window.inspectRemoval=(a,b)=>{
+  const match=regions.find(r=>r.start===a&&r.end===b);
+  if(match){activeMatch=match;updateReview();$('negativeResults').querySelector('.active-match input')?.focus();}
+ };
  window.editCuts=()=>structuredClone(cuts);
  window.restoreCuts=value=>{cuts=Array.isArray(value)?value:[];draw();};
  window.excludedRegions=()=>$('excludeNegative').checked?regions.filter(r=>selected(r)>=0).map(r=>[r.start,r.end]):[];
@@ -168,6 +172,9 @@
   if(history.length>20)history.shift();
  }
  function review(start,end=null){
+  if(previewLocked&&(start<settings().start||start>=settings().end)){
+   notice('Choose Full Recording to review sections outside the locked clip.');return;
+  }
   reviewEnd=end;scope(false);nativePlayback(start,!!end);
   if(!end)editVideo.pause();
  }
@@ -237,7 +244,7 @@
    for(;;){
     const state=await reconnect('cleaner-job/'+task.job);
     if(!source){importResult(state.source);if(isExport)window.restoreCuts(task.data.cuts);}
-    if(!isExport)$('cleanerProfile').value=state.profile;
+    if(!isExport&&!task.data.sequence)$('cleanerProfile').value=state.profile;
     $('progressBar').value=state.progress;$('percent').textContent=state.progress+'%';
     $('jobMessage').textContent=state.message;activityJobStatus(state);
     if(state.state==='cancelled'){notice(state.message);sessionStorage.removeItem(session);break;}
@@ -250,7 +257,14 @@
       const more=await reconnect('cleaner-result/'+task.job+'?offset='+next);
       page.negative_regions.push(...more.negative_regions);next=more.next;
      }
-     showResult(page,state.profile);break;
+     if(page.savedSequence){
+      sessionStorage.removeItem(session);
+      await loadSequences(page.savedSequence);notice('Video reference saved.');
+     }else{
+      if(page.episodes){finder.open=true;seasonResults(page);}
+      showResult(page,page.episodes?'sequence':state.profile);
+     }
+     break;
     }
     await new Promise(resolve=>setTimeout(resolve,650));
    }
@@ -261,11 +275,69 @@
    $('cleanerCancel').hidden=true;refresh();
   }
  }
- function scan(reuse){
+ const finder=document.createElement('details');
+ finder.id='sequenceFinder';
+ finder.innerHTML=`<summary>Repeated Sequence Finder</summary>
+ <label>Saved intro or outro<select id="sequenceList"></select></label>
+ <details><summary>Save a video reference</summary>
+ <label>Name<input id="sequenceName" maxlength="70"></label>
+ <button id="saveRange">Save selected Start to End</button>
+ <label>Intro or outro video path<input id="sequencePath" placeholder="MP4, MKV, MOV or WebM"></label>
+ <button id="saveVideo">Import video reference</button></details>
+ <details><summary>Scan a season</summary><label>Additional episode paths, one per line<textarea id="episodePaths" rows="3"></textarea></label></details>
+ <button id="scanSequence">Scan for sequence</button><div id="episodeResults"></div>`;
+ $('cleanerAdvanced').before(finder);
+ async function loadSequences(selected){
+  const list=$('sequenceList'),prior=selected||list.value;
+  try{
+   const refs=await api('sequences',{});
+   list.replaceChildren(...refs.map(r=>new Option(r.name,r.id)));
+   if(refs.some(r=>r.id===prior))list.value=prior;
+  }catch(error){notice(error.message,true);}
+ }
+ finder.ontoggle=()=>{if(finder.open)loadSequences();};
+ function seasonResults(page){
+  const box=$('episodeResults');box.replaceChildren();
+  const reviews=new Map();
+  for(const episode of page.episodes){
+   const button=document.createElement('button');
+   button.textContent=episode.path.split(/[\\/]/).pop()+' · '+episode.regions.length;
+   button.onclick=async()=>{
+    if(busy)return;
+    try{
+     if(source?.path!==episode.path){
+      if(!confirm('Open this episode? Current Cleaner decisions will be kept during this season review.'))return;
+      if(source)reviews.set(source.path,structuredClone({regions,cuts}));
+      const recording=await api('import',{path:episode.path});
+      if(String(recording.revision)!==String(episode.revision))throw Error('Recording changed. Run the scan again.');
+      importResult(recording);
+      const prior=reviews.get(episode.path);
+      if(prior){regions=prior.regions;cuts=prior.cuts;profile='sequence';}
+     }
+     showResult({negative_regions:episode.regions,elapsed:page.elapsed,episodes:page.episodes},'sequence');
+    }catch(error){notice(error.message,true);}
+   };
+   box.append(button);
+  }
+ }
+ function runSequence(saveSequence,external=false){
+  if(!source||busy)return notice('Open the recording to scan first.',true);
+  const sequence=$('sequenceList').value;
+  const videoPath=external?$('sequencePath').value.trim():'';
+  if(external&&!videoPath)return notice('Enter a video path.',true);
+  if(!saveSequence&&!sequence)return notice('Save or select a video reference first.',true);
+  const {start,end}=settings();
+  scan($('cleanerReuse').checked,{sequence:saveSequence?'new':sequence,saveSequence,videoPath,start,end,
+    name:$('sequenceName').value,episodes:$('episodePaths').value});
+ }
+ $('saveRange').onclick=()=>runSequence(true);
+ $('saveVideo').onclick=()=>runSequence(true,true);
+ $('scanSequence').onclick=()=>runSequence(false);
+ function scan(reuse,extra={}){
   if(busy||!source)return;
   const request=crypto.randomUUID().replaceAll('-','');
   const task={data:{request,source:source.id,profile:$('cleanerProfile').value,reuse,
-                   preset:$('cleanerPreset').value,sensitivity:Number($('cleanerSensitivity').value),minimum:minimumSimilarity()}};
+                   preset:$('cleanerPreset').value,sensitivity:Number($('cleanerSensitivity').value),minimum:minimumSimilarity(),...extra}};
   sessionStorage.removeItem(exportSession);
   sessionStorage.setItem(cleanerSession,JSON.stringify(task));
   followCleaner(task);
@@ -275,6 +347,10 @@
   $('cleanerCancel').disabled=true;
   try{await cleanerRequest('cleaner-cancel',{job:cleanerTask.job});}
   catch(error){$('cleanerConnection').textContent='Cancel could not be sent. Try again when connected.';$('cleanerCancel').disabled=false;}
+ };
+ window.openSequences=()=>{
+  $('closeLibrary').click();$('cleanerPanel').open=true;finder.open=true;
+  finder.scrollIntoView({block:'center'});
  };
  const resumeSession=sessionStorage.getItem(exportSession)?exportSession:cleanerSession;
  const savedTask=sessionStorage.getItem(resumeSession);
@@ -387,7 +463,7 @@
  }
  function draw(){
   markers.replaceChildren();$('negativeResults').replaceChildren();
-  exportHint();
+  exportHint();window.drawOverview?.();
   if(!source){$('cleanerStatus').textContent='Import a recording to get started.';window.cleanerControls();return;}
   const {covered,remaining}=exportPlan();
   $('cleanerStatus').textContent='Original '+fmt(source.duration,true)+' · Cleaned '+fmt(remaining,true)+' · '+cuts.length+' selected · '+fmt(covered,true)+' to remove';
@@ -398,7 +474,7 @@
   if(elapsed!=null)$('cleanerStatus').textContent+=' · Detected '+fmt(total,true)+' · '+elapsed.toFixed(2)+'s elapsed';
   if(!regions.length&&elapsed!=null){
    const message=document.createElement('p');message.className='hint';
-   message.textContent=diagnostics.some(d=>d.score!=null)?'No sections passed verification. See the individual reference scores above.':'No reference fit the scan region at this resolution. Check the area to recognize and where Cleaner should look.';
+   message.textContent=profile==='sequence'?'No complete sequence matched.':diagnostics.some(d=>d.score!=null)?'No sections passed verification. See the individual reference scores above.':'No reference fit the scan region at this resolution. Check the area to recognize and where Cleaner should look.';
    $('negativeResults').append(message);
   }
   const ordered=[...regions].sort((a,b)=>$('cleanerSort').value==='score'

@@ -67,13 +67,38 @@
   $('segmentFadeTime').hidden=!row?.[2];
   if(row?.[2])$('segmentFadeLength').value=row[2];
  }
+ window.editedClock=(t,s,live=false)=>{
+  const spans=s.removalRanges??=[...s.manual_cuts,...s.cuts].sort((a,b)=>a[0]-b[0]);
+  let elapsed=0,cursor=s.start;
+  for(const [a,b] of spans){
+   if(a>=t)break;
+   elapsed+=Math.max(0,a-cursor);
+   cursor=Math.max(cursor,b);
+  }
+  elapsed+=Math.max(0,t-cursor);
+  const reveal=s.reveal;
+  if(reveal?.freeze){
+   const at=s.start+reveal.time;
+   if(t>=at&&!spans.some(([a,b])=>a<=at&&at<b)){
+    const held=live?window.revealElapsed?.():null;
+    elapsed+=held==null?(t>at?reveal.freeze_duration:0):Math.min(reveal.freeze_duration,Math.max(0,held));
+   }
+  }
+  return elapsed;
+ };
+ window.updateEditedClock=updateClock;
+ window.selectSegmentAt=t=>{
+  selected=segments(settings()).find(p=>!p.deleted&&same(p.start,t))||null;
+  paint();track.querySelector('[aria-pressed=true]')?.focus();
+ };
  function updateClock(){
   if(!source||lane.hidden)return;
   const s=settings(),t=timelineClock();
   const elapsed=ripple?retained(s).reduce((n,p)=>n+Math.max(0,Math.min(t,p.end)-p.start),0):Math.max(0,t-s.start);
   const length=ripple?editedLength(s):s.end-s.start;
   head.style.left=Math.min(100,elapsed/Math.max(length,epsilon)*100)+'%';
-  $('editedPosition').textContent=fmt(Math.min(length,elapsed),true)+' / '+fmt(length,true)+' · source '+fmt(t,true);
+  const outputEnd=window.imageRevealEnd?.(s)??s.end;
+  $('editedPosition').textContent=fmt(window.editedClock(Math.min(t,outputEnd),s,true),true)+' / '+fmt(window.editedClock(outputEnd,s),true)+' · source '+fmt(t,true);
  }
  function controls(){
   const ready=!!source&&valid()&&!busy;

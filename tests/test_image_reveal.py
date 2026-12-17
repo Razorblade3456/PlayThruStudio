@@ -173,6 +173,10 @@ class ImageRevealTest(unittest.TestCase):
         self.assertGreater(self.volume(str(output),.2),300)
         listed=editor.sound_library(studio,{**sound,'action':'edit','category':'Effects','favorite':True})
         self.assertTrue(listed[0]['favorite'])
+        self.assertEqual(editor.sound_library(studio,dict(action='usage')),{})
+        for identifier in ('Tap',sound['id'],'Tap'):
+            editor.sound_library(studio,dict(action='placed',id=identifier))
+        self.assertEqual(editor.sound_library(studio,dict(action='usage')),{'Tap':2,sound['id']:1})
 
     def test_numeric_type_size_keeps_same_output_pixels_between_layouts(self):
         data=dict(text_overlays=[dict(text='Headline',whole=True,pointSize=24)])

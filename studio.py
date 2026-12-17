@@ -513,7 +513,7 @@ def start_job(kind, data, previous=None):
             prepared=(opts,templates,w,h)
     elif kind in ('cleaner','cleaner-export'):
         if kind=='cleaner':
-            if not data.get('profile'):raise ValueError('Choose a game with Negative References.')
+            if not (data.get('profile') or data.get('sequence')):raise ValueError('Choose a game or sequence.')
         else:
             mode=data.get('mode','fast')
             if mode not in ('fast','precise'):raise ValueError('Choose Fast Export or Precise Export.')
@@ -588,6 +588,9 @@ def start_job(kind, data, previous=None):
                 import mascot
                 result=mascot.export(sys.modules[__name__],s,data,update,cancel)
             elif kind in assistant_tools.KINDS:result=assistant_tools.run(sys.modules[__name__],s,data,kind,update,cancel)
+            elif kind=='cleaner' and data.get('sequence'):
+                import sequence_finder
+                result=sequence_finder.run(sys.modules[__name__],s,data,update,cancel)
             elif kind=='cleaner':result=references.cleaner(sys.modules[__name__],s,data,update,cancel=cancel)
             elif kind=='cleaner-export':result=cleaner_export.export(sys.modules[__name__],s,scopes,mode,update,cancel)
             elif kind=='cinematics':result=cinematics.detect(sys.modules[__name__],DATA,s,data,audio,update)
@@ -670,7 +673,7 @@ class Handler(BaseHTTPRequestHandler):
         path=urlparse(self.path).path
         if path=='/':
             b=(ROOT/'web'/'index.html').read_text(encoding='utf-8').replace('__SESSION_TOKEN__',TOKEN).encode(); self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src 'self' data:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"); self.end_headers(); self.wfile.write(b); return
-        if path in ('/style.css','/theme.css','/theme.js','/arcade.woff','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js','/cinematics.js','/flick.js','/mascot.js','/editor.js','/reveal.js','/editor-ui.js','/timeline-tools.js','/segments.js','/shorts-text.js','/image-reveal.js','/assistant.js','/settings.js','/sounds.js','/negative.js'): return self.send_file(ROOT/'web'/path[1:])
+        if path in ('/style.css','/theme.css','/theme.js','/arcade.woff','/app.js','/library.js','/ai.js','/subtitles.js','/activity.js','/cinematics.js','/flick.js','/mascot.js','/editor.js','/reveal.js','/editor-ui.js','/timeline-tools.js','/overview.js','/segments.js','/shorts-text.js','/image-reveal.js','/assistant.js','/settings.js','/sounds.js','/negative.js'): return self.send_file(ROOT/'web'/path[1:])
         if path.startswith('/reveal-video/'):
             try:source=image_reveal.video_asset(DATA,path.rsplit('/',1)[-1])
             except ValueError:return self.send_error(404)
@@ -756,6 +759,9 @@ class Handler(BaseHTTPRequestHandler):
                     flag=CANCEL_CLEANER.get(data.get('job'))
                     if flag:flag.set()
                 result={'cancelled':bool(flag)}
+            elif path=='/api/sequences':
+                import sequence_finder
+                result=sequence_finder.library(sys.modules[__name__])
             elif path=='/api/cleaner-test':
                 if not CLEANER_TEST_LOCK.acquire(blocking=False):raise ValueError('A Cleaner frame test is already running.')
                 try:result=references.cleaner_test(sys.modules[__name__],source_for(data.get('source')),data)

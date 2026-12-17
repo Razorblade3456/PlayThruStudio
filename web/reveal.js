@@ -2,7 +2,13 @@
 (()=>{
  const panel=document.createElement('details');panel.id='revealToolPanel';
  panel.innerHTML='<summary>Reveal Effect</summary><label class="subtitle-toggle"><input id="revealOn" type="checkbox"> Enable reveal</label><div id="revealFields" hidden><div class="cinema-tools"><button id="revealPick">Select / adjust area</button><button id="revealClear">Clear area</button><button id="revealHere">Use playhead</button></div><div class="ai-grid"><label>Time in clip (s)<input id="revealTime" type="number" min="0" step=".01"></label><label>Duration (s)<input id="revealLength" type="number" min=".25" max="10" step=".25" value="2"></label><label>Zoom<input id="revealZoom" type="number" min="1" max="3" step=".05" value="1.25"></label><label>Sound<select id="revealSound"><option value="">None</option><option>Chime</option><option>Tap</option></select></label></div><label class="subtitle-toggle"><input id="revealOutline" type="checkbox" checked> Highlight outline</label><div class="ai-grid"><label>Outline color<input id="revealColor" type="color" value="#ffdf91"></label><label>Thickness<input id="revealWidth" type="range" min=".1" max="2" step=".1" value=".3"></label><label>Corner roundness<input id="revealRound" type="range" min="0" max="100" value="0"></label><button id="revealReset">Reset outline</button></div><label class="subtitle-toggle"><input id="revealReaction" type="checkbox" checked> React with enabled mascot</label><label class="subtitle-toggle"><input id="revealFreeze" type="checkbox"> Freeze frame</label><label id="freezeField" hidden>Freeze duration (s)<input id="revealHold" type="number" min=".25" max="10" step=".25" value="2"></label></div>';
+ const flickFields=document.createElement('div');
+ flickFields.className='short-fields';
+ flickFields.innerHTML=`<label>Flick Reveal Reaction<select id="effectFlickReaction"><option value="">None</option>${window.flickMascot.reactions.map(([id,name])=>`<option value="${id}">${name}</option>`).join('')}</select></label>
+ <label id="effectFlickAimField">Flashlight aim<select id="effectFlickAim"><option value="highlight">Highlighted area</option><option value="center">Frame center</option></select></label>`;
+ panel.querySelector('#revealReaction').parentElement.after(flickFields);
  $('editTracks').before(panel);
+ $('effectFlickReaction').value='flashlight';
  const layer=document.createElement('div'),box=document.createElement('div');
  layer.className='reveal-selection';box.className='reveal-box';layer.append(box);editPlayer.append(layer);
  let hold=null,played=false,prior=null,anchor=null;
@@ -29,16 +35,18 @@
   const c=clamp((area[0]+area[2]-x)/w),d=clamp((area[1]+area[3]-y)/h);
   return c>a&&d>b?[a,b,c-a,d-b]:null;
  }
- function draft(){return {on:$('revealOn').checked,rect:drag?rect:projected(),anchor,time:+$('revealTime').value,duration:+$('revealLength').value,zoom:+$('revealZoom').value,outline:$('revealOutline').checked,outline_color:$('revealColor').value,outline_width:+$('revealWidth').value,outline_rounding:+$('revealRound').value,reaction:$('revealReaction').checked,sound:$('revealSound').value,freeze:$('revealFreeze').checked,freeze_duration:+$('revealHold').value};}
+ function draft(){return {on:$('revealOn').checked,rect:drag?rect:projected(),anchor,time:+$('revealTime').value,duration:+$('revealLength').value,zoom:+$('revealZoom').value,outline:$('revealOutline').checked,outline_color:$('revealColor').value,outline_width:+$('revealWidth').value,outline_rounding:+$('revealRound').value,reaction:$('revealReaction').checked,flickReaction:$('effectFlickReaction').value,flickAim:$('effectFlickAim').value,sound:$('revealSound').value,freeze:$('revealFreeze').checked,freeze_duration:+$('revealHold').value};}
  window.revealDraft=draft;
  window.revealConfig=()=>{const r=draft();return r.on&&r.rect&&r.time>=0&&r.time<settingsDuration()&&r.duration>=.25&&r.duration<=10&&(!r.freeze||(r.freeze_duration>=.25&&r.freeze_duration<=10))&&r.zoom>=1&&r.zoom<=3?r:null;};
  function settingsDuration(){return parse($('end').value)-parse($('start').value);}
  function here(){$('revealTime').value=Math.min(Math.max(0,settingsDuration()-.01),relativeClock()).toFixed(2);}
- function changed(){ if($('revealZoom').valueAsNumber>3)$('revealZoom').value=3;$('revealFields').hidden=!$('revealOn').checked;$('freezeField').hidden=!$('revealFreeze').checked;paint();tracks();checkpoint(); }
+ function changed(){ if($('revealZoom').valueAsNumber>3)$('revealZoom').value=3;$('revealFields').hidden=!$('revealOn').checked;$('freezeField').hidden=!$('revealFreeze').checked;flickFields.hidden=!$('revealReaction').checked;$('effectFlickAimField').hidden=$('effectFlickReaction').value!=='flashlight';paint();window.repaintMascot?.();tracks();checkpoint(); }
  window.restoreReveal=r=>{
   r??={};rect=r.rect??null;anchor=r.anchor??null;picking=false;window.cancelRevealHold();
   for(const [id,key,fallback] of [['Time','time',0],['Length','duration',2],['Hold','freeze_duration',2],['Zoom','zoom',1.25],['Color','outline_color','#ffdf91'],['Width','outline_width',.3],['Round','outline_rounding',0],['Sound','sound','']])$('reveal'+id).value=id==='Zoom'?clamp(Number(r.zoom)||fallback,1,3):r[key]??fallback;
   for(const [id,key,fallback] of [['On','on',false],['Outline','outline',true],['Reaction','reaction',true],['Freeze','freeze',false]])$('reveal'+id).checked=r[key]??fallback;
+  $('effectFlickReaction').value=r.flickReaction??'flashlight';
+  $('effectFlickAim').value=r.flickAim??'highlight';
   changed();
  };
  document.addEventListener('recordingchange',()=>window.restoreReveal(null));
@@ -124,7 +132,7 @@
   layer.classList.toggle('picking',picking);
   if(!active)sounded=false;
   if(active&&r.sound&&!sounded&&(!editVideo.paused||hold)){sounded=true;if(t-r.time<.18){ctx??=new AudioContext();ctx.resume();const o=ctx.createOscillator(),g=ctx.createGain(),now=ctx.currentTime;o.frequency.value=r.sound==='Chime'?880:330;g.gain.setValueAtTime(.125,now);g.gain.linearRampToValueAtTime(0,now+.18);o.connect(g).connect(ctx.destination);o.start();o.stop(now+.18);}}
-  if(hold){window.repaintMascot?.();window.tickShortText?.();window.tickImageReveal?.();}
+  if(hold){window.updateEditedClock?.();window.repaintMascot?.();window.tickShortText?.();window.tickImageReveal?.();}
   if($('framing').value==='blur'&&(active||picking))window.paintBlur?.();
   if(r&&(!editVideo.paused||(hold&&!hold.paused)))frame=requestAnimationFrame(paint);
  }

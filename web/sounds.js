@@ -52,6 +52,52 @@
  const track=document.createElement('div');track.className='short-track sound-track';track.hidden=true;
  track.setAttribute('aria-label','Sound effects track');$('previewFilmstrip').after(track);
  let entries=[],cues=[],scheduled=new Map(),prior=-1;
+ const picker=$('editSound'),soundsPanel=$('audioSettings');
+ const builtIn=[{id:'Chime',name:'Chime'},{id:'Tap',name:'Tap'}];
+ const usage={};
+ function readUsage(counts){
+  for(const [id,count] of Object.entries(counts))usage[id]=Math.max(usage[id]||0,count);
+  updatePicker();
+ }
+ function updatePicker(){
+  const selected=picker.value;
+  const sounds=[...builtIn,...entries].sort((a,b)=>a.name.localeCompare(b.name));
+  const score=id=>Number(usage[id])||0;
+  const common=sounds.filter(item=>score(item.id)>0).sort((a,b)=>score(b.id)-score(a.id)).slice(0,5);
+  function group(label,items){
+   const list=document.createElement('optgroup');list.label=label;
+   list.append(...items.map(item=>new Option(item.name,item.id)));
+   if(items.length)picker.append(list);
+  }
+  picker.replaceChildren();
+  group('Most Used',common);
+  group('Sound Library',sounds.filter(item=>!common.includes(item)));
+  if(sounds.some(item=>item.id===selected))picker.value=selected;
+ }
+ function remember(id){
+  usage[id]=(Number(usage[id])||0)+1;
+  updatePicker();
+  api('sound-library',{action:'placed',id}).then(readUsage).catch(error=>notice(error.message,true));
+ }
+ function place(item){
+  if(!valid()||busy)return 'Select a clip before placing a sound.';
+  if(cues.length>=24)return 'This clip already has 24 placed sounds.';
+  const s=settings(),time=Math.max(0,Math.min(s.end-s.start-.01,timelineClock()-s.start));
+  cues.push({id:item.id,name:item.name,time,volume:.8,duration:item.duration});
+  remember(item.id);drawPlaced();checkpoint();tracks();
+  return '';
+ }
+ const placeBuiltIn=$('editSoundSet').onclick;
+ $('editSoundSet').onclick=()=>{
+  if(!valid()||busy)return;
+  const item=entries.find(item=>item.id===picker.value);
+  if(item){const error=place(item);if(error)notice(error,true);return;}
+  placeBuiltIn();
+  remember(picker.value);
+ };
+ soundsPanel.addEventListener('toggle',()=>{if(soundsPanel.open)mutate({});});
+ updatePicker();
+ api('sound-library',{action:'usage'}).then(readUsage).catch(error=>notice(error.message,true));
  window.placedSounds=()=>cues.map(c=>({...c}));
  window.restoreSounds=list=>{stop();cues=Array.isArray(list)?list:[];drawPlaced();};
  window.shiftPlacedSounds=delta=>{for(const cue of cues)cue.time+=delta;drawPlaced();};
@@ -82,6 +128,7 @@
  }
  async function mutate(data){try{entries=await api('sound-library',data);draw();return true;}catch(e){$('soundStatus').textContent=e.message;return false;}}
  function draw(){
+  updatePicker();
   const query=$('soundSearch').value.trim().toLowerCase(),root=$('soundList');root.replaceChildren();
   for(const item of entries.filter(x=>(!$('soundFavorites').checked||x.favorite)&&(x.name+' '+x.category).toLowerCase().includes(query))){
    const line=document.createElement('div');line.className='cinema-tools sound-row';
@@ -89,9 +136,8 @@
    const write=favorite=>mutate({action:'edit',...item,name:n.value,category:c.value,favorite});
    const star=control(item.favorite?'★':'☆',()=>write(!item.favorite));star.setAttribute('aria-label',item.favorite?'Remove from favorites':'Mark as favorite');
    const add=control('Add at playhead',()=>{
-    if(cues.length>=24){$('soundStatus').textContent='This clip already has 24 placed sounds.';return;}
-    const s=settings(),time=Math.max(0,Math.min(s.end-s.start-.01,timelineClock()-s.start));
-    cues.push({id:item.id,name:item.name,time,volume:.8,duration:item.duration});drawPlaced();checkpoint();tracks();$('soundStatus').textContent=item.name+' added at '+fmt(time,true)+'.';
+    const error=place(item);
+    $('soundStatus').textContent=error||item.name+' added at '+fmt(cues.at(-1).time,true)+'.';
    });add.disabled=!valid()||busy;
    line.append(name,category,star,control('Save',()=>write(item.favorite)),control('Play',()=>{
     const player=$('soundAudition');player.src='/sound-media/'+item.id;player.hidden=false;player.play().catch(e=>$('soundStatus').textContent=e.message);

@@ -64,6 +64,11 @@ async function display(state) {
   list.replaceChildren();
   for(const [kind,title] of [['positive','Highlights to find'],['negative','Screens to remove']]){
    const group=document.createElement('section'),heading=document.createElement('h3');heading.textContent=title;group.append(heading);list.append(group);
+   if(kind==='negative'){
+    const videos=document.createElement('button');
+    videos.textContent='Video references · Repeated Sequence Finder';
+    videos.onclick=()=>window.openSequences();group.append(videos);
+   }
    for (const ref of game.refs.filter(r=>(r.kind||'positive')===kind)) {
     const card=document.createElement('article'), img=document.createElement('img'), name=document.createElement('strong');
     img.alt=ref.label+' crop'; name.textContent=ref.label;

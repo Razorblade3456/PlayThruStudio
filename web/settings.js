@@ -7,6 +7,9 @@
  ['cleaner','Footage Cleaner','Find menus and loading screens in a long recording.',
   'Select a profile and choose Scan unwanted footage. Click a result thumbnail and play through the boundary. Confirm Removal or Keep Footage. Use Export full recording when the cuts are ready.',
   'Start with Balanced and Automatic. Review uncertain matches individually.','A match appears on the timeline before it becomes a confirmed removal. The export plan shows what will be cut.'],
+ ['sequences','Repeated Sequence Finder','Find recurring intros and outros in Footage Cleaner.',
+  'Open a recording. Save a 1–300 second Start to End selection or import a short video by path. Choose its name and scan. Add one episode path per line for a season.',
+  'Review each red section and adjust its edges before confirming. Export each episode before switching.','Only fingerprints are stored. The scan checks the full sequence at 0.1 second intervals.'],
  ['library','Reference Library','Teach Studio which game screens to find or remove.',
   'Open Reference Library, create or select a profile and upload a screenshot. Choose Screens to remove or Highlights to find. Use Advanced Settings to mark where to look.',
   'Use distinctive details and test examples before changing thresholds.','For an animation, give its reference states the same name and mark details that stay visible.'],
@@ -17,7 +20,7 @@
   'Use Play, the five-second skips and the frame buttons under the player. Generate Preview prepares the selected clip. Show Original lets you inspect the source.',
   'Use a lower preview quality when the laptop struggles with playback.','If you are in clip mode and need an earlier frame, choose Full Recording first.'],
  ['timeline','Timeline Editing','Find a precise edit point and adjust sections against the recording.',
-  'Click the filmstrip or drag its white playhead to seek. Zoom in for frame-accurate positioning. Drag a clip edge to trim. Split twice, select the middle segment, and choose Delete Section.',
+  'Drag Recording Timeline to reset zoom. Click a colored edit to inspect it. Generate Preview locks seeking to the clip until Full Recording is selected. Zoom in for frame-accurate positioning. Drag a clip edge to trim. Split twice, select the middle segment, and choose Delete Section.',
   'Space plays or pauses. Left and Right step a frame. S splits, Delete removes the selected segment, I and O set the range, and Ctrl+Z or Ctrl+Shift+Z undo or redo.','Ripple Delete closes the gap. Switch it off to see the source gap. For a softer cut, pick its Join and choose Fade to black. Text, images and effects keep their source timing.'],
  ['thumbnail','Saving Thumbnails','Capture an original-resolution frame as a PNG.',
   'Pause near the moment. Step forward or back one frame. Choose Save Current Frame, then Open Folder.',
@@ -156,10 +159,12 @@
  inspector.append(zoomLabel);
  const timelineDock=document.createElement('div');timelineDock.className='timeline-edit-tracks';
  document.querySelector('.sticky-preview').after(timelineDock);
- for(const selector of ['.cleaner-review-tools','#editTransport',
+ for(const selector of ['.cleaner-review-tools','.edit-actions','[aria-label="Preview actions"]','#editTransport',
      '.filmstrip-scroll','.preview-timeline-tools','#editedLane','.short-track']){
   for(const node of document.querySelectorAll('.sticky-preview '+selector))timelineDock.append(node);
  }
+ const frameBar=document.querySelector('.preview-frame-tools');
+ frameBar.append($('editFull'),inspector.querySelector('#editVolume').parentElement);
  const wide=matchMedia('(min-width:1050px)');
  function dockTools(){
   if(wide.matches)document.querySelector('.workspace>.export .panel-head').after(inspector);

@@ -12,7 +12,7 @@ flickOptions.innerHTML=`<summary>Flick animation</summary><label class="subtitle
 <div class="short-fields"><label>Animation frequency<select id="msFlickFrequency"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
 <label>Floating intensity<input id="msFlickFloat" type="range" min="0" max="100" value="55"></label></div>
 <label class="subtitle-toggle"><input id="msFlickEffects" type="checkbox" checked> Ghost effects</label>
-<label class="subtitle-toggle"><input id="msFlickAutoReveal" type="checkbox" checked> Automatic reveal reactions</label>`;
+<label class="subtitle-toggle"><input id="msFlickAutoReveal" type="checkbox" checked> Automatic reveal reaction</label>`;
 $('msLibrary').before(flickOptions);
 const placementHint=body.querySelector('.hint');
 const overlay=document.createElement('canvas');overlay.id='mascotOverlay';overlay.width=overlay.height=128;overlay.hidden=true;overlay.style.cssText='position:absolute;z-index:1;touch-action:none;cursor:move';$('player').append(overlay);

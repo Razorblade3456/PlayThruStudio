@@ -193,3 +193,35 @@ a:focus-visible, [role=slider]:focus-visible {outline-color:var(--focus)}
 @media(max-width:620px) {
  .sticky-preview .player {height:min(27dvh,220px)}
 }
+/* Chromium renders the native keyboard-accessible picker in the top layer. */
+@supports (appearance:base-select) {
+ #shortLayer,#shortLayer::picker(select),#editSound,#editSound::picker(select) {appearance:base-select}
+ #shortLayer::picker(select),#editSound::picker(select) {
+  max-block-size:min(48dvh,320px);
+  overflow:auto;
+  background:var(--panel);
+  color:var(--text);
+  border:1px solid var(--accent);
+ }
+ #shortLayer option,#editSound option {padding:6px 8px}
+}
+.workspace>.export:has(#shortLayer:focus-visible) {z-index:6}
+#shortLayer,#editSound {max-inline-size:100%;text-overflow:ellipsis}
+#overviewEdits {position:absolute;inset:0;pointer-events:none;z-index:3}
+#overviewEdits button {position:absolute;pointer-events:auto;min-width:5px;height:6px;border:0;border-radius:1px;padding:0}
+#overviewHead {position:absolute;inset-block:0;width:2px;background:white;box-shadow:0 0 2px #222;pointer-events:none;z-index:4}
+.editLegend {display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.editLegend button {padding:3px 5px;font-size:11px}
+.editLegend button[aria-pressed=false] {opacity:.5}
+#playerSeek {display:block;padding:0;height:14px;margin:3px 0;accent-color:var(--accent)}
+.preview-frame-tools label {display:flex;align-items:center;gap:4px;margin:0}
+.preview-frame-tools #editVolume {width:76px;padding:0;margin:0}
+.sticky-preview:fullscreen {display:flex;flex-direction:column;justify-content:center;background:#161315;padding:10px}
+.sticky-preview:fullscreen #player {height:auto;flex:1;min-height:0}
+.sticky-preview:fullscreen .preview-actions:not(.preview-frame-tools) {display:none}
+#sequenceFinder {margin:8px 0}
+#sequenceFinder textarea {width:100%}
+#episodeResults button {white-space:normal;overflow-wrap:anywhere}
+#timeline,#overviewEdits button,.timeline-edit-tracks {scroll-margin-top:calc(var(--preview-offset,300px) + 8px)}
+.timeline-edit-tracks :is(.edit-actions,.preview-actions) button {padding:5px 7px}
+#sequenceFinder button {white-space:normal}

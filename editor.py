@@ -292,6 +292,21 @@ def sound_library(studio,data):
     action=data.get('action')
     if not action:return list(entries.values())
     identifier=data.get('id')
+    if action in ('usage','placed'):
+        path=folder/'usage.json'
+        counts=json.loads(path.read_text(encoding='utf8')) if path.exists() else {}
+        if action=='placed':
+            if identifier not in ('Chime','Tap') and identifier not in entries:
+                raise ValueError('This sound is no longer in the library.')
+            counts[identifier]=counts.get(identifier,0)+1
+            folder.mkdir(parents=True,exist_ok=True)
+            temp=path.with_suffix('.partial')
+            try:
+                temp.write_text(json.dumps(counts),encoding='utf8')
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+        return counts
     added=None
     if action=='extract':
         name=str(data.get('name','')).strip()

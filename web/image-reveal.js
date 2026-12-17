@@ -80,13 +80,13 @@
   if(!item)return;
   $('imageRevealStart').value=fmt(item.start,true);
   $('referenceVideoFields').hidden=item.kind!=='video';
-  $('flickAimField').hidden=item.flickReaction!=='flashlight';
+  $('flickAimField').hidden=(item.flickReaction??'flashlight')!=='flashlight';
   for(const input of inputs){
    const field=input.dataset.reveal;
    if(input.type==='checkbox')input.checked=item[field];
    else if(field==='duration')input.value=+(item.end-item.start).toFixed(3);
    else if(['size','x','y'].includes(field))input.value=+(item[field]*100).toFixed(2);
-   else input.value=item[field]??({originalVolume:1,flickReaction:'',flickAim:'highlight'}[field]??0);
+   else input.value=item[field]??({originalVolume:1,flickReaction:'flashlight',flickAim:'highlight'}[field]??0);
   }
  }
  function choose(layer,seek=false){
