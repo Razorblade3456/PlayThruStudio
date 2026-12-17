@@ -167,6 +167,13 @@ class CleanerExportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Expected 4848'):
             cleaner_export.validate_output(studio,self.video,info,4848,[],None)
 
+    def test_audio_cannot_mask_truncated_video(self):
+        info=cleaner_export.metadata(studio,self.video,None)
+        video=next(s for s in info['streams'] if s['codec_type']=='video')
+        video['duration']='0.25'
+        with self.assertRaisesRegex(ValueError,'seconds of video'):
+            cleaner_export.validate_output(studio,self.video,info,float(info['format']['duration']),[],None)
+
     def test_cancellation_removes_unpublished_output(self):
         cancel=threading.Event()
         output=self.root/'out'

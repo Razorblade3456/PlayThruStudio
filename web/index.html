@@ -14,11 +14,17 @@
 <details><summary>Preference memory</summary><p class="hint">Your ratings guide future rankings. Change a rating below or clear your history.</p><div id="aiVotes"></div><button id="aiReset">Reset preferences</button></details>
 <p id="aiSetupMessage" role="status"></p></dialog>
 <dialog id="library"><header><h2>Reference Library</h2><button id="closeLibrary" class="secondary">Close</button></header>
-<p class="hint">Choose a game profile and upload a full screenshot. Use Highlights to find for gameplay moments or Screens to remove for loading screens and menus. Name the screenshot and save it.</p>
+<p class="hint">Choose a profile. Find Moments uses screenshots. Clean Footage checks every image and video under Remove Footage.</p>
 <div class="library-row"><label>Profile name<input id="gameName" maxlength="80"></label><button id="createGame">Create profile</button><button id="renameGame">Rename</button><button id="deleteGame">Delete profile</button></div>
 <p id="libraryError" role="status"></p><div id="gameTools" hidden><h3 id="gameTitle"></h3>
-<label>Upload screenshots<input id="files" type="file" accept="image/png,image/jpeg,image/webp" multiple></label>
+<label hidden>Upload screenshots<input id="files" type="file" accept="image/png,image/jpeg,image/webp" multiple></label>
 <div id="refList"></div>
+<div id="videoReference" hidden>
+<label>Video name<input id="sequenceName" maxlength="70"></label>
+<div class="library-row"><label>Short video path (1 to 300 seconds)<input id="sequencePath" placeholder="Paste a video path"></label>
+<button id="saveVideo" class="primary">Import Video</button><button id="saveRange">Use recording Start to End</button></div>
+<div class="library-row" id="savedVideos" hidden><label>Previously saved video<select id="sequenceList"></select></label><button id="attachVideo">Add to profile</button></div>
+</div>
 <div id="refEditor" hidden><p id="editingFile"></p><div class="library-row"><label>Reference name<input id="eventLabel" maxlength="80" placeholder="e.g. Loading screen"></label><label>Use this screenshot to<select id="refKind"><option value="positive">Find highlights</option><option value="negative">Remove screens</option></select></label><label>Area to recognize<select id="refMatchArea"><option value="automatic">Automatic (recommended)</option><option value="object">Match selected object</option></select></label></div>
 <p class="hint" id="refMatchHint"></p>
 <details id="refAdvanced"><summary>Advanced Settings</summary><div class="library-row"><label>Minimum match percentage<input id="refSensitivity" type="number" min="50" max="100" step="any" placeholder="Automatic"></label><label>Draw on screenshot<select id="rectTool"><option value="crop">Area to recognize</option><option value="region" title="Limit the search to the part of the video where the image usually appears.">Where to look</option><option value="detail" hidden title="Mark fixed logos, artwork or shapes that stay visible while the screen changes.">Add distinctive detail</option><option value="ignore" hidden title="Exclude moving icons, changing text or other distracting areas.">Ignore an area</option></select></label></div>

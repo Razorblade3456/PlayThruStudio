@@ -7,11 +7,11 @@
  ['cleaner','Footage Cleaner','Find menus and loading screens in a long recording.',
   'Select a profile and choose Scan unwanted footage. Click a result thumbnail and play through the boundary. Confirm Removal or Keep Footage. Use Export full recording when the cuts are ready.',
   'Start with Balanced and Automatic. Review uncertain matches individually.','A match appears on the timeline before it becomes a confirmed removal. The export plan shows what will be cut.'],
- ['sequences','Repeated Sequence Finder','Find recurring intros and outros in Footage Cleaner.',
-  'Open a recording. Save a 1–300 second Start to End selection or import a short video by path. Choose its name and scan. Add one episode path per line for a season.',
+ ['sequences','Remove footage with video references','Find recurring intros and outros in Footage Cleaner.',
+  'In Reference Library, choose Remove Footage and Add Video. Import a short video or use 1 to 300 seconds of your selection. Cleaner scans all images and videos in that profile. Add episode paths under Scan a season.',
   'Review each red section and adjust its edges before confirming. Export each episode before switching.','Only fingerprints are stored. The scan checks the full sequence at 0.1 second intervals.'],
  ['library','Reference Library','Teach Studio which game screens to find or remove.',
-  'Open Reference Library, create or select a profile and upload a screenshot. Choose Screens to remove or Highlights to find. Use Advanced Settings to mark where to look.',
+  'In Reference Library, choose a profile and click Add Image under Find Moments or Remove Footage. Use Advanced Settings to mark where to look.',
   'Use distinctive details and test examples before changing thresholds.','For an animation, give its reference states the same name and mark details that stay visible.'],
  ['highlights','Highlight Finder','Find clips worth reviewing in a recording.',
   'Set Start and Set End at the playhead, type the times, or Shift-drag the filmstrip. Choose Create Highlight. You can also run Highlight Finder to get suggestions.',
@@ -160,7 +160,7 @@
  const timelineDock=document.createElement('div');timelineDock.className='timeline-edit-tracks';
  document.querySelector('.sticky-preview').after(timelineDock);
  for(const selector of ['.cleaner-review-tools','.edit-actions','[aria-label="Preview actions"]','#editTransport',
-     '.filmstrip-scroll','.preview-timeline-tools','#editedLane','.short-track']){
+     '.filmstrip-ruler','#previewFilmstrip','.filmstrip-scroll','.preview-timeline-tools','#editedLane','.short-track']){
   for(const node of document.querySelectorAll('.sticky-preview '+selector))timelineDock.append(node);
  }
  const frameBar=document.querySelector('.preview-frame-tools');

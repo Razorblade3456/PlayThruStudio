@@ -5,6 +5,7 @@ import re
 import time
 import uuid
 
+import references
 import cv2
 import numpy as np
 
@@ -13,9 +14,12 @@ WIDTH = 16
 HEIGHT = 10
 
 
+def identifiers(folder):
+    return [p.stem for p in sorted((folder / 'sequence-references').glob('*_*.npz'))]
+
+
 def library(studio):
-    root = studio.DATA / 'sequence-references'
-    return [dict(id=p.stem, name=p.stem.split('_', 1)[1]) for p in sorted(root.glob('*_*.npz'))]
+    return [dict(id=i,name=i.split('_',1)[1]) for i in identifiers(studio.DATA)]
 
 
 def samples(studio, args, width, cancel, report):
@@ -76,8 +80,11 @@ def features(studio, source, start, duration, cancel, progress, reuse):
     root.mkdir(parents=True,exist_ok=True)
     target = root / (key+'.npz')
     if reuse and target.exists():
-        with np.load(target) as cached:
-            return dict(cached)
+        try:
+            with np.load(target) as cached:
+                return dict(cached)
+        except (OSError, ValueError, EOFError):
+            pass  # Rebuild incomplete cache entries from the recording.
     result = fingerprint(studio,source,start,duration,cancel,progress)
     temp = root / (uuid.uuid4().hex+'.tmp.npz')
     try:
@@ -110,13 +117,15 @@ def matches(source, ref, name, duration, cancel, studio):
         score = np.where(audio>.7,.6*audio+.4*visual,visual)
     peaks = np.flatnonzero((score>=.72)&(score==cv2.dilate(score[:,None],np.ones((length//2,1),np.uint8)).ravel()))
     found = []
-    last = -length
+    blocked = np.zeros(len(score),dtype=bool)
+    separation = int(np.ceil(length*.85))
     motion = float(template.std(axis=0).mean())
     change = np.diff(template.astype(np.float32),axis=0)
     change_norm = np.linalg.norm(change)
-    for i in peaks:
+    # A nearby weak candidate must never displace an exact sequence.
+    for i in peaks[np.argsort(-score[peaks],kind="stable")]:
         studio.cleaner_export.check(cancel)
-        if i-last<length*.85:
+        if blocked[i]:
             continue
         delta = cv2.absdiff(video[i:i+length],template)
         parts = [1-float(part.mean())/100 for part in np.array_split(delta,4)]
@@ -132,8 +141,8 @@ def matches(source, ref, name, duration, cancel, studio):
         found.append(dict(t=start,end=min(duration,start+float(ref['duration'])),label=name,
                           score=float(np.clip(score[i],0,1)),possible=not strong,
                           reason='Full sequence verified' if strong else 'Check visual or audio differences before removal'))
-        last = i
-    return found
+        blocked[max(0,i-separation+1):i+separation] = True
+    return sorted(found,key=lambda hit:hit["t"])
 
 
 def run(studio,source,data,progress,cancel):
@@ -159,12 +168,30 @@ def run(studio,source,data,progress,cancel):
             temp.replace(root/(identifier+'.npz'))
         finally:
             temp.unlink(missing_ok=True)
+        if data.get('profile'):
+            with references.database(studio.DATA) as db:
+                references.change(db,dict(game=data['profile'],action='linkVideo',id=identifier))
         return dict(negative_regions=[],savedSequence=identifier)
-    item = next((r for r in library(studio) if r['id']==data['sequence']),None)
-    if not item:
-        raise ValueError('Select a saved sequence.')
-    with np.load(root/(item['id']+'.npz')) as stored:
-        ref = dict(stored)
+
+    images = False
+    if data.get('sequence'):  # Resume a job from the previous interface.
+        ids = [data['sequence']]
+    else:
+        with references.database(studio.DATA) as db:
+            key = (data['profile'],)
+            ids = [r[0] for r in db.execute("SELECT id FROM video_refs WHERE game=?",key)]
+            images = bool(db.execute("SELECT 1 FROM refs WHERE game=? AND kind='negative' LIMIT 1",key).fetchone())
+    if not ids and not data.get('episodes','').strip():
+        return references.cleaner(studio,source,data,progress,cancel)
+    if not images and not ids:
+        raise ValueError('Add a reference under Remove Footage first.')
+    available = set(identifiers(studio.DATA))
+    templates = {}
+    for identifier in ids:
+        if identifier not in available:
+            raise ValueError('Missing video reference. Reattach it in Reference Library.')
+        with np.load(root/(identifier+'.npz')) as stored:
+            templates[identifier] = dict(stored)
     paths = [source['path']]
     for line in data.get('episodes','').splitlines():
         if line.strip():
@@ -176,11 +203,34 @@ def run(studio,source,data,progress,cancel):
     results = []
     for index,path in enumerate(paths):
         studio.cleaner_export.check(cancel)
-        episode = source if index==0 else dict(studio.probe(path),path=path)
-        def report(f):
-            progress(min(99,99*(index+f)/len(paths)),f'Sequence {index+1}/{len(paths)} · {path.name}')
-        report(0)
-        sample = features(studio,episode,0,episode['duration'],cancel,report,data.get('reuse',True))
-        hits = matches(sample,ref,item['name'],episode['duration'],cancel,studio)
-        results.append(dict(path=str(path),regions=hits,revision=[path.stat().st_size,path.stat().st_mtime_ns]))
-    return dict(negative_regions=results[0]['regions'],episodes=results,elapsed=time.monotonic()-started)
+        stat = path.stat()
+        revision = (stat.st_size,stat.st_mtime_ns)
+        episode = source if index==0 else dict(studio.probe(path),path=path,revision=revision)
+        if tuple(episode.get('revision',revision)) != revision:
+            raise ValueError('Recording changed. Reopen '+path.name)
+        def report(f,message='Matching videos'):
+            progress(min(99,99*(index+f)/len(paths)),f'{index+1}/{len(paths)} · {path.name} · {message}')
+        report(0,'Preparing references')
+        share = (.65 if templates else 1) if images else 0
+        result = references.cleaner(studio,episode,data,lambda p,m:report(share*p/100,m),cancel) if images else {}
+        hits = result.get('negative_regions',[]) + result.get('possible_regions',[])
+        if templates:
+            sample = features(studio,episode,0,episode['duration'],cancel,
+                              lambda f:report(share+(1-share)*.9*f),data.get('reuse',True))
+            for n,(identifier,ref) in enumerate(templates.items()):
+                studio.cleaner_export.check(cancel)
+                name = identifier.split('_',1)[1]
+                report(1-(1-share)*.1*(1-n/len(templates)),'Checking '+name)
+                for hit in matches(sample,ref,name,episode['duration'],cancel,studio):
+                    hits.append(dict(hit,reference=identifier,video=True))
+            del sample
+        after = path.stat()
+        if revision != (after.st_size,after.st_mtime_ns):
+            raise ValueError('Recording changed while scanning '+path.name)
+        results.append(dict(path=str(path),regions=sorted(hits,key=lambda h:h['t']),
+                            diagnostics=result.get('diagnostics',[]),revision=list(revision)))
+    output = dict(negative_regions=results[0]['regions'],diagnostics=results[0]['diagnostics'],
+                  elapsed=time.monotonic()-started)
+    if len(paths)>1 or data.get('sequence'):
+        output['episodes'] = results
+    return output

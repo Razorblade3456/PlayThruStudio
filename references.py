@@ -34,6 +34,7 @@ def database(folder):
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS games(id TEXT PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE,settings TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS refs(id TEXT PRIMARY KEY,game TEXT REFERENCES games ON DELETE CASCADE,label TEXT,crop TEXT,region TEXT,image BLOB,thumb BLOB)")
+        db.execute("CREATE TABLE IF NOT EXISTS video_refs(game TEXT REFERENCES games ON DELETE CASCADE, id TEXT, PRIMARY KEY(game,id))")
         columns={row[1] for row in db.execute('PRAGMA table_info(refs)')}
         if 'kind' not in columns:db.execute("ALTER TABLE refs ADD COLUMN kind TEXT NOT NULL DEFAULT 'positive'")
         if 'sensitivity' not in columns:db.execute("ALTER TABLE refs ADD COLUMN sensitivity REAL")
@@ -52,7 +53,9 @@ def state(db):
         for r in refs:
             for key in ('crop','region','cleaner_options'):
                 r[key] = json.loads(r[key])
-        games.append(dict(id=g['id'], name=g['name'], settings=json.loads(g['settings']), refs=refs))
+        videos = [dict(id=r[0],label=r[0].split('_',1)[1]) for r in db.execute(
+            "SELECT id FROM video_refs WHERE game=? ORDER BY rowid",(g['id'],))]
+        games.append(dict(videos=videos,id=g['id'], name=g['name'], settings=json.loads(g['settings']), refs=refs))
     return dict(active=db.execute("SELECT active FROM prefs").fetchone()[0], games=games)
 
 
@@ -136,6 +139,15 @@ def change(db, data):
     elif action=='delete':
         db.execute("DELETE FROM games WHERE id=?", (gid,))
         db.execute("UPDATE prefs SET active='general' WHERE active=?", (gid,))
+    elif action in ('linkVideo','unlinkVideo'):
+        if action=='linkVideo':
+            import sequence_finder
+            folder=Path(db.execute("PRAGMA database_list").fetchone()[2]).parent
+            if data['id'] not in sequence_finder.identifiers(folder):
+                raise ValueError('Video reference is missing.')
+            db.execute("INSERT OR IGNORE INTO video_refs VALUES (?,?)",(gid,data['id']))
+        else:
+            db.execute("DELETE FROM video_refs WHERE game=? AND id=?",(gid,data['id']))
     elif action=='settings':
         threshold,before,after = (float(data[k]) for k in ('threshold','before','after'))
         if not (.5<=threshold<=1 and 0<=before<=180 and 0<=after<=180 and .25<=before+after<=180):

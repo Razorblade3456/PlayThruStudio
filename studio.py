@@ -588,10 +588,9 @@ def start_job(kind, data, previous=None):
                 import mascot
                 result=mascot.export(sys.modules[__name__],s,data,update,cancel)
             elif kind in assistant_tools.KINDS:result=assistant_tools.run(sys.modules[__name__],s,data,kind,update,cancel)
-            elif kind=='cleaner' and data.get('sequence'):
+            elif kind=='cleaner':
                 import sequence_finder
                 result=sequence_finder.run(sys.modules[__name__],s,data,update,cancel)
-            elif kind=='cleaner':result=references.cleaner(sys.modules[__name__],s,data,update,cancel=cancel)
             elif kind=='cleaner-export':result=cleaner_export.export(sys.modules[__name__],s,scopes,mode,update,cancel)
             elif kind=='cinematics':result=cinematics.detect(sys.modules[__name__],DATA,s,data,audio,update)
             elif kind=='combine':result=cinematics.combine(sys.modules[__name__],s,scopes,audio,update)

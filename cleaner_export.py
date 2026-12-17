@@ -385,6 +385,11 @@ def validate_output(studio,target,info,expected,joins,cancel,tolerance=.15):
     duration=float(info.get('format',{}).get('duration',0))
     if not math.isfinite(duration) or abs(duration-expected)>tolerance:
         raise ValueError(f'Expected {expected:.3f} seconds, but the export contains {duration:.3f} seconds.')
+    # A complete audio track can conceal truncated picture in the container duration.
+    if video.get('duration') not in (None,'N/A'):
+        picture=float(video['duration'])
+        if not math.isfinite(picture) or abs(picture-expected)>tolerance:
+            raise ValueError(f'Expected {expected:.3f} seconds of video, found {picture:.3f}.')
     # Decode short outputs in full and check the start, each join and the
     # tail of long outputs. Stream copy additionally verifies packet identity.
     windows=[(0,duration)] if duration<=20 else [(0,.75),*((max(0,j-.35),.85) for j in joins),(max(0,duration-.85),.85)]

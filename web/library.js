@@ -1,4 +1,5 @@
 'use strict';
+let imageKind="positive";
 let editing = null, queue = [], drag = null, revision = 0;
 const currentGame = () => libraryState?.games.find(g => g.id === libraryState.active);
 const fullRect = () => [0, 0, 1, 1];
@@ -35,7 +36,7 @@ async function display(state) {
   const game = currentGame();
   $('profile').replaceChildren(new Option('General Mode','general'), ...state.games.map(g=>new Option(g.name,g.id)));
   $('profile').value = state.active;
-  $('modeHint').textContent = game ? (game.refs.some(r=>r.kind!=='negative') ? 'Scanning with '+game.name+' · '+game.refs.filter(r=>r.kind!=='negative').length+' highlights to find' : game.name+' has no references. Add a screenshot or use General Mode.') : 'General Mode · movement, scene changes and audio';
+  $('modeHint').textContent = game ? (game.refs.some(r=>r.kind!=='negative') ? 'Scanning with '+game.name+' · '+game.refs.filter(r=>r.kind!=='negative').length+' highlights to find' : game.name+' has no Find Moments images. Add one or use General Mode.') : 'General Mode · movement, scene changes and audio';
   const aiMode=state.active==='ai';
   $('profile').closest('.modes').dataset.mode=aiMode?'ai':game?'reference':'general';
   $('aiPanel').hidden=!aiMode;
@@ -43,7 +44,7 @@ async function display(state) {
   $('count').parentElement.hidden=aiMode;
   $('scan').textContent=aiMode?'Analyze video':'✦  Scan recording';
   if(aiMode)$('modeHint').textContent='AI Agent · local visual and dialogue interpretation';
-  $('general').hidden = !game || game.refs.length>0;
+  $('general').hidden = !game || game.refs.some(r=>r.kind!=='negative');
   $('generalHint').hidden = !!game||aiMode;
   $('length').parentElement.hidden = false;
   $('gameTools').hidden = !game;
@@ -55,6 +56,7 @@ async function display(state) {
     candidates=[]; active=-1; drawEvents([]); $('bars').replaceChildren(); renderClips();
   }
   controls();
+  $('videoReference').hidden=true;
   if (!game) return;
   $('gameTitle').textContent = game.name+' references';
   for (const k of ['before','after']) $(k).value=game.settings[k];
@@ -62,12 +64,34 @@ async function display(state) {
   $('signals').checked=game.settings.signals;
   const list=$('refList');
   list.replaceChildren();
-  for(const [kind,title] of [['positive','Highlights to find'],['negative','Screens to remove']]){
+  for(const [kind,title] of [['positive','Find Moments'],['negative','Remove Footage']]){
    const group=document.createElement('section'),heading=document.createElement('h3');heading.textContent=title;group.append(heading);list.append(group);
+   const add=document.createElement('button');
+   add.textContent='Add Image';
+   add.onclick=()=>{imageKind=kind;$('files').click();};
+   group.append(add);
    if(kind==='negative'){
     const videos=document.createElement('button');
-    videos.textContent='Video references · Repeated Sequence Finder';
-    videos.onclick=()=>window.openSequences();group.append(videos);
+    videos.textContent='Add Video';
+    videos.onclick=()=>run(async()=>{
+     closeEditor();
+     $('videoReference').hidden=false;
+     $('saveRange').disabled=!source||!valid();
+     $('sequencePath').value=$('sequenceName').value='';
+     $('savedVideos').hidden=true;
+     $('videoReference').scrollIntoView({block:'nearest'});
+     const available=(await api('sequences',{})).filter(v=>!game.videos.some(r=>r.id===v.id));
+     $('sequenceList').replaceChildren(...available.map(v=>new Option(v.name,v.id)));
+     $('savedVideos').hidden=!available.length;
+    });
+    group.append(videos);
+    for(const video of game.videos){
+     const card=document.createElement('article'),label=document.createElement('strong'),remove=document.createElement('button');
+     label.textContent='Video  /  '+video.label;
+     remove.textContent='Unlink';
+     remove.onclick=()=>run(()=>mutate({action:'unlinkVideo',id:video.id}));
+     card.append(label,remove);group.append(card);
+    }
    }
    for (const ref of game.refs.filter(r=>(r.kind||'positive')===kind)) {
     const card=document.createElement('article'), img=document.createElement('img'), name=document.createElement('strong');
@@ -132,7 +156,7 @@ async function editImage(raw,ref,filename='') {
   editing={raw,img,id:ref?.id,crop:ref?.crop.slice()||fullRect(),region:ref?.region.slice()||fullRect(),
     details:structuredClone(ref?.cleaner_options?.details||[]),ignore:structuredClone(ref?.cleaner_options?.ignore||[])};
   $('refTestScore').textContent='';$('refTestImage').hidden=true;$('testRef').disabled=!source;
-  $('eventLabel').value=ref?.label||'';$('refKind').value=ref?.kind||'positive';$('refSensitivity').value=ref?.sensitivity==null?'':Number((ref.sensitivity*100).toFixed(8));
+  $('eventLabel').value=ref?.label||'';$('refKind').value=ref?.kind||imageKind;$('refSensitivity').value=ref?.sensitivity==null?'':Number((ref.sensitivity*100).toFixed(8));
   $('editingFile').textContent=filename||ref.label;
   $('rectTool').value='crop';$('refAdvanced').open=false;
   $('refMatchArea').value=editing.crop.every((value,i)=>value===fullRect()[i])?'automatic':'object';
@@ -154,7 +178,8 @@ async function referenceFile(file){
   const url=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(Error('Cannot read screenshot.'));r.readAsDataURL(file);});
   return url.split(',')[1];
 }
-$('files').onchange=()=>run(async()=>{const files=Array.from($('files').files);closeEditor();queue=files;await nextFile();});
+$('attachVideo').onclick=()=>run(()=>mutate({action:'linkVideo',id:$('sequenceList').value}));
+$('files').onchange=()=>run(async()=>{$('videoReference').hidden=true;const files=Array.from($('files').files);closeEditor();queue=files;await nextFile();});
 $('cancelRef').onclick=closeEditor;
 $('testRef').onclick=async()=>{
   if(!source||!editing||busy)return;

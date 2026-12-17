@@ -168,7 +168,7 @@ a:focus-visible, [role=slider]:focus-visible {outline-color:var(--focus)}
 }
 @media(max-width:1049px) {
  .editor:has(.live-inspector details[open]) .sticky-preview .player {height:min(27vh,310px)}
- .editor:has(.live-inspector details[open]) .sticky-preview #previewFilmstrip {height:48px}
+ .editor:has(.live-inspector details[open]) #previewFilmstrip {height:48px}
 }
 /* Keep the insertion action attached to its selected reaction. */
 #msLibrary {
@@ -219,9 +219,25 @@ a:focus-visible, [role=slider]:focus-visible {outline-color:var(--focus)}
 .sticky-preview:fullscreen {display:flex;flex-direction:column;justify-content:center;background:#161315;padding:10px}
 .sticky-preview:fullscreen #player {height:auto;flex:1;min-height:0}
 .sticky-preview:fullscreen .preview-actions:not(.preview-frame-tools) {display:none}
-#sequenceFinder {margin:8px 0}
-#sequenceFinder textarea {width:100%}
+#videoReference {padding:10px;border:1px solid var(--border);margin:8px 0}
+#episodePaths {width:100%}
 #episodeResults button {white-space:normal;overflow-wrap:anywhere}
 #timeline,#overviewEdits button,.timeline-edit-tracks {scroll-margin-top:calc(var(--preview-offset,300px) + 8px)}
 .timeline-edit-tracks :is(.edit-actions,.preview-actions) button {padding:5px 7px}
-#sequenceFinder button {white-space:normal}
+.timeline-edit-tracks #previewFilmstrip {height:clamp(48px,8vh,82px)}
+.timeline-edit-tracks :is(button,select,input,#previewFilmstrip,.filmstrip-ruler),
+.editor .live-inspector :is(summary,input,button,select,textarea) {
+ scroll-margin-top:calc(var(--preview-offset,300px) + 8px);
+}
+#videoReference button,#refList button {white-space:normal}
+#refList section>button {margin:0 6px 8px 0}
+#refList article strong {overflow-wrap:anywhere}
+:is(#library,#cleanerPanel,#studioSettings,.feature-panel) details:not(.feature-panel)>summary {
+ display:flex;align-items:center;justify-content:space-between;gap:8px;
+ cursor:pointer;list-style:none;padding:8px 6px;min-height:34px;font-weight:650;
+}
+:is(#library,#cleanerPanel,#studioSettings,.feature-panel) details:not(.feature-panel)>summary::after {
+ content:"+";color:var(--accent);font: bold 18px monospace;
+}
+:is(#library,#cleanerPanel,#studioSettings,.feature-panel) details[open]:not(.feature-panel)>summary::after {content:"-"}
+:is(#library,#cleanerPanel,#studioSettings,.feature-panel) details>summary:hover {background:var(--hover)}

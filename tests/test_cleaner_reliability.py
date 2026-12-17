@@ -76,6 +76,26 @@ class CleanerReliabilityTest(unittest.TestCase):
                        input=payload,check=True,capture_output=True)
         return studio.source_for(studio.import_source(path)['id'])
 
+    def test_combined_profile_scan(self):
+        import sequence_finder
+        import threading
+        self.save()
+        source=self.fixture('combined.mkv',[(1,3,lambda _:self.ref),
+                            (4,6,lambda t:cv2.flip(self.ref,int(t*2)%2))])
+        def scan(**opts):
+            return sequence_finder.run(studio,source,dict(profile='valorant',**opts),
+                                       lambda *_:None,threading.Event())
+        video=scan(saveSequence=True,start=4,end=6,name='Intro')['savedSequence']
+        for reuse in (False,True):
+            hits=scan(reuse=reuse)['negative_regions']
+            self.assertTrue(any(h['label']=='Loading' and abs(h['t']-1)<.2 for h in hits),hits)
+            self.assertTrue(any(h['reference']==video and h['t']==4 and h['end']==6 for h in hits))
+        with references.database(self.root) as db:
+            state=references.change(db,dict(action='create',name='Other'))
+            self.assertFalse(next(g for g in state['games'] if g['name']=='Other')['videos'])
+            references.change(db,dict(action='unlinkVideo',game='valorant',id=video))
+        self.assertFalse(any(h.get('video') for h in scan()['negative_regions']))
+
     def test_calibration_and_held_out_animation(self):
         ref=self.save(cleaner_options={'details':[[.03,.03,.19,.27],[.74,.69,.22,.26]],
                                        'ignore':[[.26,.35,.47,.28]]})

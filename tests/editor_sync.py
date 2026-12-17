@@ -101,11 +101,16 @@ with TemporaryDirectory() as tmp:
     editor.natural_endings(studio,s,cut,[(0,2)],lambda *_:None)
     assert 1.4<cut[0]['end']<1.7,cut
     print('PASS natural cut search stays inside allowed footage')
-    real=studio.source_for(studio.import_source('.venv/hybrid-podium.mp4')['id'])
+    sample=Path('.venv/hybrid-podium.mp4')
+    if not sample.exists():
+        sample=root/'proxy-sample.mp4'
+        studio.run_cmd([ff,'-v','error','-f','lavfi','-i','testsrc2=s=640x360:r=24:d=11',
+                        '-c:v','libx264','-threads','2','-preset','ultrafast',str(sample)],check=True)
+    real=studio.source_for(studio.import_source(sample)['id'])
     d=dict(start=0,end=10,quality=480)
     for cycle in range(2):
         t=time.perf_counter();r=editor.cached_preview(studio,real,d,lambda *_:None)
-        print('gameplay proxy',cycle,round(time.perf_counter()-t,5),'s',studio.MEDIA[r['media']].stat().st_size,'bytes')
+        print('proxy',sample.name,cycle,round(time.perf_counter()-t,5),'s',studio.MEDIA[r['media']].stat().st_size,'bytes')
     long=Path('.venv/v1-hour/silent-hour.mkv')
     if long.exists():
         s=studio.source_for(studio.import_source(long)['id'])
