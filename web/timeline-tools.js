@@ -71,17 +71,30 @@
   return result;
  }
  function paintImages(){
-  for(const img of strip.querySelectorAll('img[data-at]')){
+  for(const img of document.querySelectorAll('#previewFilmstrip img[data-at],.section-cards img[data-at]')){
    const at=+img.dataset.at;
    if(img.getAttribute('src')||!cache.has(at))continue;
    const value=cache.get(at);cache.delete(at);cache.set(at,value);img.src='data:image/jpeg;base64,'+value;
+  }
+ }
+ window.sampleSections=()=>{paintImages();queueSample();};
+ document.addEventListener('scroll',e=>{
+  if(e.target.classList?.contains('section-cards'))queueSample();
+ },true);
+ function cardSample(){
+  const cards=document.querySelector('.section-cards');
+  if(!cards||!cards.clientWidth)return;
+  const view=cards.getBoundingClientRect();
+  for(const img of cards.querySelectorAll('img:not([src])')){
+   const box=img.getBoundingClientRect();
+   if(box.right>=view.left&&box.left<=view.right)return {at:+img.dataset.at};
   }
  }
  async function sample(){
   if(!source||busy||subtitleLoading||pending||dragging||scrub||window.timelineScrubbing?.()||!range||!editVideo.paused||editVideo.seeking)return;
   const batch=range;
   const center=timelineClock();
-  const entry=batch.slots.filter(row=>!cache.has(row.at)).sort((a,b)=>Math.abs(a.at-center)-Math.abs(b.at-center))[0];
+  const entry=cardSample()||batch.slots.filter(row=>!cache.has(row.at)).sort((a,b)=>Math.abs(a.at-center)-Math.abs(b.at-center))[0];
   if(!entry)return;
   const tape=source,id=request,a=Math.min(entry.at,Math.max(0,tape.duration-.25));
   const capture=api('subtitles/frame',{source:tape.id,start:a,end:Math.min(a+.25,tape.duration),
@@ -202,6 +215,9 @@
  }
  editVideo.addEventListener('play',()=>{if(!videoFrame)followPlayback();});
  for(const e of ['timeupdate','seeking','seeked','loadedmetadata'])editVideo.addEventListener(e,updateHead);
+ editVideo.addEventListener('seeked',()=>{
+  if(source&&range&&zoom>1&&!dragging&&!scrub&&playhead.hidden)window.centerTimeline(timelineClock());
+ });
  function updateScroll(){
   scroll.hidden=!range||range.span>=source.duration-.001;
   if(scroll.hidden)return;
@@ -240,13 +256,15 @@
   block.classList.toggle('is-selected',clipSelected);
   block.title=clipSelected?'Drag to move the selected clip':'Click to select · drag to scrub';
   const position=(a,b,origin=range.origin)=>{
+   for(const handle of block.children)
+    handle.hidden=handle.dataset.edge==='start'?a<origin:b>origin+span;
    block.style.left=Math.max(0,(a-origin)/span)*100+'%';
    block.style.width=Math.max(0,Math.min(1,(b-origin)/span)-Math.max(0,(a-origin)/span))*100+'%';
   };
-  position(s.start,s.end,origin);
   for(const edge of ['start','end']){
    const handle=document.createElement('span');handle.className='trim-handle '+edge;handle.dataset.edge=edge;handle.title='Trim '+edge;block.append(handle);
   }
+  position(s.start,s.end,origin);
   bar.append(block);
   block.onpointerdown=e=>{
    if(e.button!==0||busy||e.shiftKey)return;

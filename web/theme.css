@@ -270,3 +270,39 @@ a:focus-visible, [role=slider]:focus-visible {outline-color:var(--focus)}
 }
 :is(#library,#cleanerPanel,#studioSettings,.feature-panel) details[open]:not(.feature-panel)>summary::after {content:"-"}
 :is(#library,#cleanerPanel,#studioSettings,.feature-panel) details>summary:hover {background:var(--hover)}
+
+/* Keep exact time widths on the rail and readable labels in a separate row. */
+.section-cards {display:flex;gap:6px;overflow-x:auto;padding:4px 1px;scrollbar-width:thin;max-width:100%}
+.section-cards button {display:flex;align-items:center;gap:6px;text-align:left;padding:5px;flex:none;white-space:nowrap;background:var(--field);font-size:11px;font-variant-numeric:tabular-nums}
+.section-cards img {width:64px;height:38px;object-fit:cover;background:var(--surface)}
+.section-cards small {display:block;color:var(--muted);font-size:11px}
+.section-cards button[aria-pressed=true] {box-shadow:inset 0 0 0 3px var(--accent);background:var(--active);color:var(--active-text)}
+#editedLane #segmentTrack {min-height:14px}
+#segmentTrack .edit-segment:not(.deleted) {cursor:pointer;background:var(--accent2)}
+#segmentTrack .edit-segment[aria-pressed=true] {background:var(--accent)}
+.timeline-edit-tracks .action-group>strong {width:82px;flex:none}
+.timeline-edit-tracks .action-group button {padding:5px 7px;min-height:30px;margin:0;width:auto}
+.timeline-edit-tracks .action-group {border-bottom:1px solid var(--line);padding-bottom:5px}
+.export-actions>strong {grid-column:1/-1;color:var(--accent);font-size:12px}
+.preview-frame-tools strong {color:var(--accent);font-size:12px}
+.preview-frame-tools #editSpeed {margin:0;width:auto;padding:4px}
+.source>details {grid-column:1/-1}
+.source>details summary {cursor:pointer;padding:5px}
+#cleanerReview {width:min(1450px,96vw);max-width:96vw;max-height:94dvh;padding:14px;border:2px solid var(--accent)}
+#cleanerReview::backdrop {background:#211a24bb}
+#cleanerReview header,#reviewSummary {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#cleanerReview h2 {margin:0;color:var(--accent)}
+#reviewBack,#reviewSummary #cleanerExport {margin-left:auto}
+#reviewSummary #progress {flex-basis:100%}
+.review-grid {display:grid;grid-template-columns:minmax(0,42fr) minmax(0,58fr);gap:12px}
+.review-grid>section {overflow:auto;max-height:66dvh;scrollbar-width:thin}
+#reviewVideo {display:block;width:100%;max-height:38dvh;background:#171315}
+#reviewList .negative-row {border-left:4px solid #b02e3a;padding-left:6px}
+#reviewList .negative-row.active-match {outline:2px solid var(--accent);outline-offset:-2px}
+#reviewList .negative-row button {overflow-wrap:anywhere;white-space:normal}
+@media(max-width:820px){
+ .review-grid {grid-template-columns:1fr}
+ #reviewPlayback {max-height:36dvh}
+ #reviewVideo {height:22dvh}
+ #reviewList {max-height:34dvh}
+}

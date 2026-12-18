@@ -21,14 +21,17 @@
 <div class="cinema-tools"><button type="button" id="projectCancel">Cancel</button><button class="primary" id="projectConfirm" type="submit">Save</button></div>
 </form></dialog>
 <dialog id="library"><header><h2>Reference Library</h2><button id="closeLibrary" class="secondary">Close</button></header>
-<p class="hint">Choose a profile. Find Moments uses screenshots. Clean Footage checks every image and video under Remove Footage.</p>
+<p class="hint">Choose a profile. Find Moments uses screenshots. Match Image for menus, Match Audio for music (recommended), or Match Start &amp; End to pick two screenshots in order. Review all matches in Footage Cleaner.</p>
 <div class="library-row"><label>Profile name<input id="gameName" maxlength="80"></label><button id="createGame">Create profile</button><button id="renameGame">Rename</button><button id="deleteGame">Delete profile</button></div>
 <p id="libraryError" role="status"></p><div id="gameTools" hidden><h3 id="gameTitle"></h3>
 <label hidden>Upload screenshots<input id="files" type="file" accept="image/png,image/jpeg,image/webp" multiple></label>
 <div id="refList"></div>
+<div id="pairForm" hidden><strong id="pairLabel"></strong>
+<div class="library-row"><label>Name<input id="pairName" maxlength="60"></label><label>Expected seconds<input id="pairLength" type="number" min="1" max="600" step="any" placeholder="Optional"></label>
+<button id="pairSave" class="primary">Save Pair</button></div><p class="hint">Allow 25% either way. Leave blank to use the first ending within 3 minutes.</p></div>
 <div id="videoReference" hidden>
 <label>Video name<input id="sequenceName" maxlength="70"></label>
-<div class="library-row"><label>Short video path (1 to 300 seconds)<input id="sequencePath" placeholder="Paste a video path"></label>
+<div class="library-row"><input hidden id="sequencePath">
 <button id="saveVideo" class="primary">Import Video</button><button id="saveRange">Use recording Start to End</button></div>
 <div class="library-row" id="savedVideos" hidden><label>Previously saved video<select id="sequenceList"></select></label><button id="attachVideo">Add to profile</button></div>
 </div>

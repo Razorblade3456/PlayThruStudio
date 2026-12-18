@@ -20,11 +20,11 @@ function bounded(t){const [a,b]=bounds();return Math.max(a,Math.min(b,t));}
 function relativeClock(){return Math.max(0,absoluteClock()-settings().start);}
 function absoluteClock(){return direct?editVideo.currentTime:bakedStart+editVideo.currentTime;}
 function timelineClock(){return pendingMediaTime??absoluteClock();}
-function seekAbsolute(t){if(!source||!editVideo.readyState)return;window.cancelRevealHold?.();t=bounded(t);editVideo.currentTime=direct?t:Math.max(0,Math.min(editVideo.duration,t-bakedStart));}
+function seekAbsolute(t){if(!source)return;window.cancelRevealHold?.();t=bounded(t);if(!editVideo.readyState){pendingMediaTime=t;return;}editVideo.currentTime=direct?t:Math.max(0,Math.min(editVideo.duration,t-bakedStart));}
 function restoreMedia(t,playing){
  const version=++mediaVersion;
  pendingMediaTime=bounded(t);
- function restore(){if(version!==mediaVersion)return;pendingMediaTime=null;seekAbsolute(t);editVideo.playbackRate=+$('editSpeed').value;geometry();if(playing)editVideo.play().catch(()=>{});}
+ function restore(){if(version!==mediaVersion)return;const latest=pendingMediaTime??t;pendingMediaTime=null;seekAbsolute(latest);editVideo.playbackRate=+$('editSpeed').value;geometry();if(playing)editVideo.play().catch(()=>{});}
  if(editVideo.readyState)restore();else editVideo.addEventListener('loadedmetadata',restore,{once:true});
  frameCaptureControls();
 }
@@ -307,7 +307,9 @@ function bindScrub(bar,range,snap){
  bar.style.touchAction='none';
  bar.onpointerdown=e=>{
    if(!source||busy||e.button!==0)return;
-   if(bar===$('timeline'))window.resetOverviewZoom();
+   const overview=bar===$('timeline');
+   if(overview)window.resetOverviewZoom();
+   const limit=t=>overview?Math.max(0,Math.min(t,source.duration)):bounded(t);
    const [a,b]=range(),rect=bar.getBoundingClientRect(),unit=(b-a)/Math.max(1,rect.width);
    if(e.shiftKey&&bar.id==='previewFilmstrip'){
      const point=x=>Math.max(0,Math.min(source.duration,a+(x-rect.left)*unit));
@@ -325,7 +327,7 @@ function bindScrub(bar,range,snap){
    }
    if(e.shiftKey&&bar===$('timeline')){shiftTo(a+(e.clientX-rect.left)*unit);syncRange();return;}
    const playing=!editVideo.paused;
-   let lastX=e.clientX,target=bounded(a+(lastX-rect.left)*unit),frame=0,factor=1;
+   let lastX=e.clientX,target=limit(a+(lastX-rect.left)*unit),frame=0,factor=1;
    let scrubSeek=null;
    function flush(){
      frame=0;
@@ -334,19 +336,26 @@ function bindScrub(bar,range,snap){
        const points=[settings().start,settings().end,...candidates.flatMap(c=>[c.start,c.end]),...(window.segmentPoints?.()||[])];
        t=points.find(p=>Math.abs(p-t)<4*unit)??t;
      }
-     if(scrubSeek!==bounded(t)&&Math.abs(absoluteClock()-bounded(t))>.0005){scrubSeek=bounded(t);seekAbsolute(t);}
+     if(overview&&previewLocked&&bounded(t)!==t){
+       if(scrubSeek===null)notice('Preview locked to this highlight. Choose Full Recording to seek outside it.');
+       t=bounded(t);
+     }
+     if(scrubSeek!==t&&Math.abs(timelineClock()-t)>.000005){
+      scrubSeek=t;seekTimeline(t);
+     }
      window.updateFilmstripHead?.();window.overviewHead?.();
      $('totalTime').textContent=fmt(bounded(t),true)+' · '+Math.round(factor*100)+'% scrub speed';
    }
    function move(v){
      factor=Math.max(.01,Math.pow(.5,Math.max(0,v.clientY-rect.bottom)/40));
-     target=bounded(target+(v.clientX-lastX)*unit*factor);lastX=v.clientX;
+     target=limit(target+(v.clientX-lastX)*unit*factor);lastX=v.clientX;
      if(!frame)frame=requestAnimationFrame(flush);
    }
    function end(v){
      if(v.type==='pointerup')move(v);
      cancelAnimationFrame(frame);flush();scrubbing=false;
      bar.onpointermove=bar.onpointerup=bar.onpointercancel=bar.onlostpointercapture=null;
+     if(overview)window.centerTimeline?.(timelineClock());
      if(playing&&target<bounds()[1])editVideo.play().catch(()=>{});
    }
    scrubbing=true;editVideo.pause();bar.setPointerCapture(e.pointerId);flush();bar.onpointermove=move;

@@ -1,5 +1,7 @@
 """Compact, time-aligned audio and visual fingerprints for repeated clips."""
 import hashlib
+import json
+import threading
 from pathlib import Path
 import re
 import time
@@ -37,7 +39,7 @@ def samples(studio, args, width, cancel, report):
             raise ValueError('FFmpeg could not decode the sequence. Check the recording and selected tracks.')
 
 
-def fingerprint(studio, source, start, duration, cancel, progress):
+def fingerprint(studio, source, start, duration, cancel, progress, audio_only=False):
     base = [studio.tool('ffmpeg'), '-v', 'error', '-threads', '4', '-ss', str(start),
             '-i', str(source['path']), '-t', str(duration)]
     count = max(1, round(duration * RATE))
@@ -47,7 +49,7 @@ def fingerprint(studio, source, start, duration, cancel, progress):
         args = base + ['-map', '0:'+str(track['index']), '-ac', '1', '-ar', '8000', '-f', 's16le', '-']
         offset = 0
         window = np.hanning(800)
-        for raw in samples(studio, args, 1600, cancel, lambda n: progress(.25*n/count)):
+        for raw in samples(studio, args, 1600, cancel, lambda n: progress((1 if audio_only else .25)*n/count)):
             size = min(count-offset, len(raw)//1600)
             if size <= 0:
                 continue
@@ -58,6 +60,8 @@ def fingerprint(studio, source, start, duration, cancel, progress):
             bands -= bands.mean(axis=1,keepdims=True)
             audio[offset:offset+size] = bands / np.maximum(np.linalg.norm(bands,axis=1,keepdims=True), .001)
             offset += size
+    if audio_only:
+        return dict(audio=audio,duration=duration)
     args = base + ['-map','0:'+str(source['video_index']),'-vf',
                    f'fps={RATE},scale={WIDTH}:{HEIGHT}:flags=area,format=gray','-f','rawvideo','-']
     visual = np.empty((count, WIDTH*HEIGHT), np.uint8)
@@ -72,20 +76,22 @@ def fingerprint(studio, source, start, duration, cancel, progress):
     return dict(audio=audio[:offset], visual=visual[:offset], duration=duration)
 
 
-def features(studio, source, start, duration, cancel, progress, reuse):
+def features(studio, source, start, duration, cancel, progress, reuse, audio_only=False):
     path = Path(source['path'])
     stat = path.stat()
     key = hashlib.sha256(str((path,stat.st_size,stat.st_mtime_ns,start,duration,RATE,1)).encode()).hexdigest()
     root = studio.CACHE / 'sequences'
     root.mkdir(parents=True,exist_ok=True)
     target = root / (key+'.npz')
+    if audio_only and not (reuse and target.exists()):
+        target=root/(key+'-audio.npz')
     if reuse and target.exists():
         try:
             with np.load(target) as cached:
                 return dict(cached)
         except (OSError, ValueError, EOFError):
             pass  # Rebuild incomplete cache entries from the recording.
-    result = fingerprint(studio,source,start,duration,cancel,progress)
+    result = fingerprint(studio,source,start,duration,cancel,progress,audio_only)
     temp = root / (uuid.uuid4().hex+'.tmp.npz')
     try:
         np.savez(temp,**result)
@@ -100,7 +106,105 @@ def features(studio, source, start, duration, cancel, progress, reuse):
     return result
 
 
+def save_reference(studio,data):
+    """Save compact fingerprints in the existing profile-linked library."""
+    method=data['method']
+    if method=='audio':
+        path=Path(data['path'])
+        if not path.is_file():raise ValueError('Choose an audio or video file.')
+        probe=studio.run_cmd([studio.tool('ffprobe'),'-v','error','-select_streams','a',
+            '-show_streams','-show_format','-of','json',str(path)],capture_output=True)
+        if probe.returncode:raise ValueError('Cannot read this reference.')
+        info=json.loads(probe.stdout)
+        if not info['streams']:raise ValueError('This reference has no audio track.')
+        length=float(info['format'].get('duration',0))
+        if not 1<=length<=300:raise ValueError('Choose 1 second to 5 minutes of audio.')
+        source=dict(path=path,audio=[dict(index=s['index'],default=s.get('disposition',{}).get('default')) for s in info['streams']])
+        ref=fingerprint(studio,source,0,length,threading.Event(),lambda _:None,True)
+        if np.linalg.norm(ref['audio'],axis=1).mean()<.15:
+            raise ValueError('Too little audible material. Choose a clearer sample.')
+        default=path.stem
+    elif method=='pair':
+        length=float(data.get('expected') or 0)
+        if length and not 1<=length<=600:raise ValueError('Expected length must be 1 to 600 seconds.')
+        def frame(path):
+            p=Path(path)
+            if p.stat().st_size>12*1024**2:raise ValueError('Choose screenshots under 12 MB.')
+            im=cv2.imdecode(np.frombuffer(p.read_bytes(),np.uint8),cv2.IMREAD_GRAYSCALE)
+            if im is None:raise ValueError('Choose two valid screenshots.')
+            small=cv2.resize(im,(WIDTH,HEIGHT),interpolation=cv2.INTER_AREA).flatten()
+            if small.std()<4:raise ValueError('Use a distinctive screenshot instead of a blank frame.')
+            return small
+        ref=dict(pair=np.stack([frame(data['startImage']),frame(data['endImage'])]),duration=length)
+        default=Path(data['startImage']).stem
+    else:raise ValueError('Choose a matching method.')
+    name=re.sub(r'[^\w .-]','_',data.get('name','').strip() or default)[:60]
+    prefix='Audio - ' if method=='audio' else 'Start & End - '
+    identifier=uuid.uuid4().hex+'_'+prefix+name
+    root=studio.DATA/'sequence-references'
+    root.mkdir(parents=True,exist_ok=True)
+    target=root/(identifier+'.npz')
+    temp=root/(uuid.uuid4().hex+'.npz')
+    try:
+        np.savez(temp,**ref)
+        temp.replace(target)
+        with references.database(studio.DATA) as db:
+            return references.change(db,dict(game=data['profile'],action='linkVideo',id=identifier))
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def audio_hits(audio,sound,length,duration):
+    if len(audio)<len(sound) or not np.any(audio):return
+    # Score the ordered spectral bands, then check separate parts of the song.
+    scores=cv2.matchTemplate(audio,sound,cv2.TM_CCORR_NORMED).ravel()
+    peaks=cv2.dilate(scores[:,None],np.ones((len(sound),1),np.uint8)).ravel()
+    last=-len(sound)
+    for i in np.flatnonzero((scores>=.72)&(scores==peaks)):
+        if i-last<len(sound)*.85:continue
+        local=(audio[i:i+len(sound)]*sound).sum(axis=1)
+        parts=[p.mean() for p in np.array_split(local,4)]
+        if sum(p>.52 for p in parts)<3:continue
+        last=i
+        yield float(i)/RATE,min(duration,float(i)/RATE+length),float(scores[i]),'Matching audio sequence'
+
+
+def paired_hits(video,pair,length):
+    def peaks(frame):
+        diff=cv2.matchTemplate(video,frame[None,:],cv2.TM_SQDIFF).ravel()
+        score=1-np.sqrt(np.maximum(0,diff)/frame.size)/128
+        strong=np.flatnonzero(score>=.80)
+        if not len(strong):return []
+        return [(int(indices[np.argmax(score[indices])]),float(score[indices].max()))
+                for indices in np.split(strong,np.flatnonzero(np.diff(strong)>2)+1)]
+    starts,ends=map(peaks,pair)
+    # Never bridge a second start or reuse an ending for another episode.
+    j=0
+    for k,(a,first) in enumerate(starts):
+        lower=a+max(2,round(.75*length*RATE))
+        upper=a+round((length*1.25 if length else 180)*RATE)
+        if k+1<len(starts):upper=min(upper,starts[k+1][0])
+        while j<len(ends) and ends[j][0]<lower:j+=1
+        choices=[]
+        while j<len(ends) and ends[j][0]<=upper:
+            choices.append(ends[j]);j+=1
+        if choices:
+            b,last=min(choices,key=lambda p:abs(p[0]-a-length*RATE) if length else p[0])
+            yield a/RATE,b/RATE,min(first,last),'Matched start and end screenshots'
+
+
 def matches(source, ref, name, duration, cancel, studio):
+    if 'visual' not in ref:
+        if 'pair' in ref:
+            hits=paired_hits(source['visual'],ref['pair'],float(ref['duration']))
+        else:
+            hits=audio_hits(source['audio'],ref['audio'],float(ref['duration']),duration)
+        return [dict(t=a,end=b,label=name,score=min(1,score),possible=True,
+                     confidence='likely' if score>=.90 else 'possible',reason=reason+' - review before removal')
+                for a,b,score,reason in hits]
     video = source['visual']
     template = ref['visual']
     length = len(template)
@@ -216,7 +320,8 @@ def run(studio,source,data,progress,cancel):
         hits = result.get('negative_regions',[]) + result.get('possible_regions',[])
         if templates:
             sample = features(studio,episode,0,episode['duration'],cancel,
-                              lambda f:report(share+(1-share)*.9*f),data.get('reuse',True))
+                              lambda f:report(share+(1-share)*.9*f),data.get('reuse',True),
+                              audio_only=all('audio' in r and 'visual' not in r for r in templates.values()))
             for n,(identifier,ref) in enumerate(templates.items()):
                 studio.cleaner_export.check(cancel)
                 name = identifier.split('_',1)[1]

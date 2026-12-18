@@ -20,15 +20,23 @@
  $('editTransport').before($('preview').parentElement);
  const lane=document.createElement('section');
  lane.id='editedLane';lane.hidden=true;
- lane.innerHTML='<div class="edited-head"><strong>Edited timeline</strong><output id="editedPosition"></output><small>Shift-drag the filmstrip to set a range</small><button type="button" id="segmentWhole">Use entire recording</button></div><div id="segmentTrack" aria-label="Edited video segments" tabindex="0"></div><div class="join-tools"><label><input id="segmentRipple" type="checkbox" checked> Ripple Delete</label><label>Removed section<select id="segmentJoin"></select></label><button id="restoreRemoval" type="button">Restore Section</button><label>Transition<select id="segmentFade"><option value="instant">Instant cut</option><option value="fade">Fade to black</option></select></label><label id="segmentFadeTime">Total fade (s)<input id="segmentFadeLength" type="number" min=".1" max="4" step=".1" value=".5"></label></div>';
+ lane.innerHTML='<div class="edited-head"><strong>Edited timeline</strong><output id="editedPosition"></output><small>Shift-drag the filmstrip to set a range</small><button type="button" id="segmentWhole">Use entire recording</button></div><div id="segmentTrack" aria-label="Edited video segments" tabindex="0"></div><div class="join-tools"><label><input id="segmentRipple" type="checkbox" checked> Close gaps automatically</label><label>Removed section<select id="segmentJoin"></select></label><button id="restoreRemoval" type="button">Restore Section</button><label>Transition<select id="segmentFade"><option value="instant">No transition</option><option value="fade">Fade to black</option></select></label><label id="segmentFadeTime">Total fade (s)<input id="segmentFadeLength" type="number" min=".1" max="4" step=".1" value=".5"></label></div>';
  $('previewFilmstrip').after(lane);
+ const cards=document.createElement('div');cards.className='section-cards';
+ $('segmentTrack').after(cards);
  const track=$('segmentTrack'),head=document.createElement('i'),black=document.createElement('div');
  head.className='filmstrip-playhead';
  black.className='segment-black';black.hidden=true;editPlayer.append(black);
  let splits=[],cuts=[],selected=null,ripple=true,previewFades=[],playbackCuts=[];
  const epsilon=.001;
  const minLength=()=>Math.max(.04,1/Math.max(1,source?.fps||30));
+ // Zoom affects layout only. A pending frame lookup cannot move a committed split.
  const clipClock=t=>Math.round(t*1000)/1000;
+ const splitClock=()=>{
+  const now=timelineClock();
+  ++frameProbeRevision;
+  return frameTime!=null&&Math.abs(frameTime-now)<.001?frameTime:now;
+ };
  const same=(a,b)=>Math.abs(a-b)<epsilon;
  const touches=(a,b,range)=>range[0]<b-epsilon&&range[1]>a+epsilon;
  // Keep the editable lists separate for undo, but use their union for playback and export.
@@ -105,7 +113,7 @@
  window.updateEditedClock=updateClock;
  window.selectSegmentAt=t=>{
   selected=segments(settings()).find(p=>!p.deleted&&same(p.start,t))||null;
-  paint();track.querySelector('[aria-pressed=true]')?.focus();
+  paint();cards.querySelector('[aria-pressed=true]')?.focus();
  };
  function updateClock(){
   if(!source||lane.hidden)return;
@@ -135,25 +143,33 @@
    const left=kept.find(p=>same(p.end,a)),right=kept.find(p=>same(p.start,b));
    return fade&&left&&right?[[a,b,Math.min(fade/2,(a-left.start)/2),Math.min(fade/2,(right.end-b)/2)]]:[];
   });
-  track.replaceChildren();
+  const offset=cards.scrollLeft;
+  track.replaceChildren();cards.replaceChildren();
   for(const [i,part] of parts.entries()){
    if(part.deleted&&ripple)continue;
-   const block=document.createElement(part.deleted?'span':'button'),current=selected&&same(part.start,selected.start)&&same(part.end,selected.end);
+   const block=document.createElement('span'),current=selected&&same(part.start,selected.start)&&same(part.end,selected.end);
    block.className='edit-segment'+(part.deleted?' deleted':'');
    block.style.flexBasis=(part.end-part.start)/Math.max(length,epsilon)*100+'%';
    block.title=fmt(part.start,true)+' – '+fmt(part.end,true)+' source';
    if(!part.deleted){
-    block.textContent='Clip '+(i+1);block.type='button';block.setAttribute('aria-pressed',String(!!current));
-    block.onclick=()=>{
+    block.setAttribute('aria-pressed',String(!!current));
+    const card=document.createElement('button'),img=new Image(),caption=document.createElement('span');
+    card.type='button';card.setAttribute('aria-pressed',String(!!current));
+    img.alt='';img.draggable=false;img.dataset.at=String(+(part.start+(part.end-part.start)/2).toFixed(5));
+    caption.textContent=fmt(part.start,true)+' – '+fmt(part.end,true);
+    const duration=document.createElement('small');duration.textContent=fmt(part.end-part.start,true);
+    caption.append(duration);card.append(img,caption);cards.append(card);
+    block.onclick=card.onclick=()=>{
      selected=part;editVideo.pause();
-     if(!highlight||(!direct&&!liveProxy)){scope(true);nativePlayback(part.start,false);}
-     else seekAbsolute(part.start);
-     paint();[...track.querySelectorAll('button')].find(button=>button.getAttribute('aria-pressed')==='true')?.focus();
+     if(!highlight)scope(true);
+     seekTimeline(part.start);window.centerTimeline?.(part.start);
+     cards.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
     };
    }
    track.append(block);
   }
-  track.append(head);
+  track.append(head);cards.scrollLeft=offset;
+  window.sampleSections?.();
   $('segmentJoin').replaceChildren(...removed.map(([c,key,label])=>new Option(label+' '+fmt(c[0],true)+' → '+fmt(c[1],true),key)));
   if(removed.some(([,key])=>key===old))$('segmentJoin').value=old;
   $('segmentJoin').disabled=busy||!removed.length;
@@ -179,7 +195,8 @@
  $('segmentWhole').onclick=()=>{if(source&&!busy)window.selectHighlightRange(0,source.duration);};
  $('editSplit').onclick=()=>{
   if(!valid()||busy)return;
-  const s=settings(),t=clipClock(timelineClock());
+  editVideo.pause();
+  const s=settings(),t=splitClock();
   const part=segments(s).find(p=>!p.deleted&&t-p.start>=minLength()&&p.end-t>=minLength());
   if(!part){notice('Place the playhead inside a kept segment to split it.',true);return;}
   splits=[...splits,t].sort((a,b)=>a-b);

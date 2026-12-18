@@ -1,7 +1,7 @@
 'use strict';
 (()=>{
  const button=document.createElement('button');
- button.className='secondary';button.textContent='▧ Reveal';
+ button.id='addReveal';button.className='secondary';button.textContent='Add Reveal';
  $('preview').after(button);
  const revealPanel=$('revealToolPanel'),panel=document.createElement('section');panel.className='short-text-panel image-reveal-panel';
  panel.id='mediaRevealPanel';
@@ -114,7 +114,7 @@
  $('referenceVideoPick').hidden=true;
  $('imageRevealSelect').onchange=()=>choose(layers.find(layer=>layer.id===$('imageRevealSelect').value));
  $('imageRevealImport').onclick=()=>importVideo(true);
- $('imageRevealReplace').onclick=()=>{replace=true;$('imageRevealFile').click();};
+ $('imageRevealReplace').onclick=()=>importVideo(true,true);
  $('imageRevealDelete').onclick=()=>{
   layers=layers.filter(layer=>layer.id!==selected);selected=layers.at(-1)?.id??null;commit();
  };
@@ -132,7 +132,7 @@
    originalVolume:1,mediaVolume:0,mediaStart:0,mediaEnd:length};
   layers.push(layer);selected=layer.id;
  }
- async function importVideo(browse){
+ async function importVideo(browse,replacing=false){
   if(uploading||!source||!valid())return;
   const recording=source,path=$('referenceVideoPath').value.trim().replace(/^"|"$/g,'');
   if(!browse&&!path){$('imageRevealStatus').textContent='Paste a video path or choose Browse videos.';return;}
@@ -140,7 +140,13 @@
   try{
    const result=await api('reveal-video',browse?{}:{path});
    if(source!==recording)return;
-   if(!result.cancelled)addLayer(result);
+   if(!result.cancelled){
+    const old=replacing?current():null;
+    if(old){
+     const length=Math.min(old.end-old.start,result.duration||Infinity);
+     Object.assign(old,result,{end:old.start+length,mediaStart:0,mediaEnd:length});
+    }else addLayer(result);
+   }
    $('imageRevealStatus').textContent='';commit();
   }catch(error){$('imageRevealStatus').textContent=error.message;}
   finally{uploading=false;controls();}

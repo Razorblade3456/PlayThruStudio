@@ -632,13 +632,47 @@ SOUND_LOCK=threading.Lock()
 REFERENCE_PREVIEW_LOCK=threading.Lock()
 
 
+VIDEO_TYPES='*.mp4 *.mkv *.mov *.webm *.m4v'
+IMAGE_TYPES='*.png *.jpg *.jpeg *.webp'
+SOUND_TYPES='*.mp3 *.wav *.ogg *.m4a'
+PICKERS={'video':VIDEO_TYPES,'media':VIDEO_TYPES+' '+IMAGE_TYPES,'image':IMAGE_TYPES,
+         'sound':SOUND_TYPES,'audio':SOUND_TYPES+' *.flac *.aac *.opus '+VIDEO_TYPES}
+
+
+def pick_files(kind,multiple=False):
+    if kind not in PICKERS:raise ValueError('Unsupported file type.')
+    code="""import json,sys,tkinter as t
+from tkinter import filedialog
+r=t.Tk()
+r.withdraw()
+r.attributes('-topmost',True)
+pick=filedialog.askopenfilenames if sys.argv[3]=='1' else filedialog.askopenfilename
+value=pick(title='Choose '+sys.argv[1],filetypes=[('Supported files',sys.argv[2]),('All files','*.*')])
+print(json.dumps(value))
+r.destroy()"""
+    p=run_cmd([sys.executable,'-c',code,kind,PICKERS[kind],str(int(multiple))],
+              capture_output=True,text=True,encoding='utf8')
+    if p.returncode:raise ValueError('Could not open the file browser.')
+    files=json.loads(p.stdout)
+    return files if multiple else ([files] if files else [])
+
+
 def pick_file(media=False):
-    code='import tkinter as t; from tkinter import filedialog; r=t.Tk(); r.withdraw(); r.attributes("-topmost", True); print(filedialog.askopenfilename(title="Import gameplay recording",filetypes=[("Gameplay recordings","*.mp4 *.mkv *.mov *.webm *.m4v"),("All files","*.*")])); r.destroy()'
-    if media:
-        code=code.replace('Import gameplay recording','Choose a reveal').replace('Gameplay recordings','Images and videos').replace('*.m4v','*.m4v *.png *.jpg *.jpeg *.webp')
-    p=run_cmd([sys.executable,'-c',code],capture_output=True,text=True,encoding='utf-8',errors='replace',env={**os.environ,'PYTHONIOENCODING':'utf-8'})
-    if p.returncode: raise ValueError('Native file picker unavailable. Paste the full recording path instead.')
-    return p.stdout.strip()
+    return next(iter(pick_files('media' if media else 'video')),'')
+
+
+def choose_media(data):
+    import base64
+    kind=data['kind']
+    files=pick_files(kind,data.get('multiple') is True)
+    if not data.get('contents'):return files
+    if kind not in ('image','sound'):raise ValueError('Unsupported import.')
+    result=[]
+    for file in files:
+        path=Path(file)
+        if path.stat().st_size>12*1024**2:raise ValueError('Choose files under 12 MB.')
+        result.append(dict(name=path.name,encoded=base64.b64encode(path.read_bytes()).decode()))
+    return result
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -765,6 +799,11 @@ class Handler(BaseHTTPRequestHandler):
                     flag=CANCEL_CLEANER.get(data.get('job'))
                     if flag:flag.set()
                 result={'cancelled':bool(flag)}
+            elif path=='/api/choose-media':
+                result=choose_media(data)
+            elif path=='/api/match-reference':
+                import sequence_finder
+                result=sequence_finder.save_reference(sys.modules[__name__],data)
             elif path=='/api/sequences':
                 import sequence_finder
                 result=sequence_finder.library(sys.modules[__name__])

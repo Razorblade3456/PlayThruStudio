@@ -16,6 +16,7 @@ function drawEvents(events) {
 }
 
 function closeEditor() {
+  $('pairForm').hidden=true;
   editing = null;
   drag = null;
   queue = [];
@@ -42,7 +43,7 @@ async function display(state) {
   $('aiPanel').hidden=!aiMode;
   $('libraryOpen').hidden=aiMode;
   $('count').parentElement.hidden=aiMode;
-  $('scan').textContent=aiMode?'Analyze video':'✦  Scan recording';
+  $('scan').textContent=aiMode?'Analyze video':'Find Highlights';
   if(aiMode)$('modeHint').textContent='AI Agent · local visual and dialogue interpretation';
   $('general').hidden = !game || game.refs.some(r=>r.kind!=='negative');
   $('generalHint').hidden = !!game||aiMode;
@@ -56,7 +57,7 @@ async function display(state) {
     candidates=[]; active=-1; drawEvents([]); $('bars').replaceChildren(); renderClips();
   }
   controls();
-  $('videoReference').hidden=true;
+  $('pairForm').hidden=true;$('videoReference').hidden=true;
   if (!game) return;
   $('gameTitle').textContent = game.name+' references';
   for (const k of ['before','after']) $(k).value=game.settings[k];
@@ -67,12 +68,45 @@ async function display(state) {
   for(const [kind,title] of [['positive','Find Moments'],['negative','Remove Footage']]){
    const group=document.createElement('section'),heading=document.createElement('h3');heading.textContent=title;group.append(heading);list.append(group);
    const add=document.createElement('button');
-   add.textContent='Add Image';
-   add.onclick=()=>{imageKind=kind;$('files').click();};
+   add.textContent=kind==='negative'?'Match Image':'Add Image';
+   add.onclick=()=>run(async()=>{
+    const files=await api('choose-media',{kind:'image',contents:true,multiple:true});
+    if(!files.length)return;
+    imageKind=kind;$('videoReference').hidden=true;closeEditor();queue=files;await nextFile();
+   });
    group.append(add);
    if(kind==='negative'){
     const videos=document.createElement('button');
-    videos.textContent='Add Video';
+    const audio=document.createElement('button'),pair=document.createElement('button');
+    audio.textContent='Match Audio';
+    audio.title='Recommended for recurring music in videos or audio files';
+    audio.onclick=()=>run(async()=>{
+     const [path]=await api('choose-media',{kind:'audio'});
+     if(!path)return;
+     $('libraryError').textContent='Preparing audio fingerprint...';
+     await display(await api('match-reference',{method:'audio',profile:game.id,path}));
+     $('libraryError').textContent='Audio reference saved.';
+    });
+    pair.textContent='Match Start & End';
+    pair.onclick=()=>run(async()=>{
+     const [startImage]=await api('choose-media',{kind:'image'});
+     if(!startImage)return;
+     const [endImage]=await api('choose-media',{kind:'image'});
+     if(!endImage)return;
+     closeEditor();$('videoReference').hidden=true;
+     const form=$('pairForm');form.hidden=false;
+     $('pairLabel').textContent=startImage.split(/[\\/]/).pop()+' to '+endImage.split(/[\\/]/).pop();
+     $('pairName').value='';$('pairLength').value='';
+     $('pairSave').onclick=()=>run(async()=>{
+      if(!$('pairLength').reportValidity())return;
+      await display(await api('match-reference',{method:'pair',profile:game.id,startImage,endImage,
+       expected:$('pairLength').value,name:$('pairName').value}));
+      $('libraryError').textContent='Start and end saved.';
+     });
+     form.scrollIntoView({block:'nearest'});
+    });
+    group.append(audio,pair);
+    videos.textContent='Other video options';
     videos.onclick=()=>run(async()=>{
      closeEditor();
      $('videoReference').hidden=false;
@@ -87,7 +121,7 @@ async function display(state) {
     group.append(videos);
     for(const video of game.videos){
      const card=document.createElement('article'),label=document.createElement('strong'),remove=document.createElement('button');
-     label.textContent='Video  /  '+video.label;
+     label.textContent=video.label;
      remove.textContent='Unlink';
      remove.onclick=()=>run(()=>mutate({action:'unlinkVideo',id:video.id}));
      card.append(label,remove);group.append(card);
@@ -171,7 +205,7 @@ async function editImage(raw,ref,filename='') {
 async function nextFile() {
   if(!queue.length){closeEditor();return;}
   const file=queue.shift();
-  await editImage(await referenceFile(file),null,file.name);
+  await editImage(file.encoded||await referenceFile(file),null,file.name);
 }
 async function referenceFile(file){
   if(file.size>12*1024**2)throw Error('Choose a screenshot under 12 MB.');

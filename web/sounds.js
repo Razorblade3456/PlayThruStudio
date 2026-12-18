@@ -2,12 +2,13 @@
 (()=>{
  const button=document.createElement('button'),dialog=document.createElement('dialog');
  button.textContent='Sound Library';button.className='secondary';$('libraryOpen').after(button);
- dialog.innerHTML='<header><h2>Sound Library</h2><button id="soundsClose">Close</button></header><label>Import sounds<input id="soundsImport" type="file" accept=".mp3,.wav,.ogg,.m4a" multiple></label><div class="cinema-tools"><label>Search sounds<input id="soundSearch" type="search"></label><label class="subtitle-toggle"><input id="soundFavorites" type="checkbox"> Favorites</label></div><audio id="soundAudition" controls hidden></audio><p id="soundStatus" role="status" class="hint"></p><div id="soundList"></div>';
+ dialog.innerHTML='<header><h2>Sound Library</h2><button id="soundsClose">Close</button></header><button id="soundsImport">Import sounds</button><div class="cinema-tools"><label>Search sounds<input id="soundSearch" type="search"></label><label class="subtitle-toggle"><input id="soundFavorites" type="checkbox"> Favorites</label></div><audio id="soundAudition" controls hidden></audio><p id="soundStatus" role="status" class="hint"></p><div id="soundList"></div>';
  document.body.append(dialog);
  const extraction=document.createElement('details');extraction.className='sound-extraction';
  extraction.innerHTML=`<summary>Extract Audio from Video</summary>
- <label>Video path<input id="soundVideoPath" placeholder="Paste the path to an MP4, MKV or MOV"></label>
- <div class="cinema-tools"><button id="soundVideoOpen">Open video path</button><button id="soundVideoPick">Browse videos</button></div>
+ <button id="soundVideoPick">Browse videos</button>
+ <details><summary>Open from a path</summary><label>Video path<input id="soundVideoPath"></label>
+ <button id="soundVideoOpen">Open video path</button></details>
  <div id="soundVideoFields" hidden><p id="soundVideoInfo"></p><div class="cinema-tools">
  <label>Start (seconds)<input id="soundVideoStart" type="number" min="0" step=".001"></label>
  <label>End (seconds)<input id="soundVideoEnd" type="number" min=".05" step=".001"></label>
@@ -149,15 +150,11 @@
  $('soundsClose').onclick=()=>dialog.close();
  dialog.addEventListener('close',()=>$('soundAudition').pause());
  $('soundSearch').oninput=$('soundFavorites').onchange=draw;
- $('soundsImport').onchange=async e=>{
-  for(const file of [...e.target.files]){
-   if(file.size>12*1024*1024){$('soundStatus').textContent='Choose sound files up to 12 MiB.';continue;}
-   try{
-    const encoded=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=reject;reader.readAsDataURL(file);});
-    await mutate({action:'import',filename:file.name,file:encoded});
-   }catch{$('soundStatus').textContent='Could not read '+file.name;}
-  }
-  e.target.value='';
+ $('soundsImport').onclick=async()=>{
+  try{
+   for(const file of await api('choose-media',{kind:'sound',contents:true,multiple:true}))
+    await mutate({action:'import',filename:file.name,file:file.encoded});
+  }catch(error){$('soundStatus').textContent=error.message;}
  };
  function tick(){
   if(editVideo.paused||!highlight||original)return;

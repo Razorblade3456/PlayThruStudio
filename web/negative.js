@@ -25,11 +25,53 @@
  const exportBox=$('cleanerExportBox'),exportHome=document.createComment('Full recording export');
  exportBox.before(exportHome);
  $('negativeUndo').textContent='↶ Undo';$('cleanerUndoSlot').replaceWith($('negativeUndo'));
+ const screen=document.createElement('dialog');
+ screen.id='cleanerReview';
+ screen.innerHTML=`<header><h2>Footage Cleaner</h2><strong id="reviewCount"></strong>
+ <button id="reviewBack">Back to Editor</button></header>
+ <div id="reviewSummary"></div><div class="review-grid">
+ <section id="reviewPlayback"><video id="reviewVideo" controls preload="metadata"></video></section>
+ <section id="reviewList"></section></div>`;
+ document.body.append(screen);
+ const reviewVideo=$('reviewVideo'),homes=new Map();
+ let resume=false;
+ const reopen=document.createElement('button');
+ reopen.textContent='Review detections';reopen.hidden=true;
+ $('cleanerScan').after(reopen);
+ function relocate(node,to){
+  const home=document.createComment('Cleaner control');
+  node.before(home);homes.set(node,home);to.append(node);
+ }
+ function openReview(){
+  if(screen.open||!source)return;
+  resume=!editVideo.paused;editVideo.pause();
+  reviewVideo.src='/media/'+source.id;
+  for(const id of ['progress','cleanerCancel','cleanerConnection','cleanerStatus'])relocate($(id),$('reviewSummary'));
+  relocate(reviewTools,$('reviewPlayback'));
+  relocate($('cleanerSort').parentElement,$('reviewList'));
+  relocate($('negativeResults'),$('reviewList'));
+  relocate($('cleanerExport'),$('reviewSummary'));
+  $('cleanerExport').textContent='Export Cleaned Video';
+  screen.showModal();updateReview();
+ }
+ reopen.onclick=openReview;
+ $('reviewBack').onclick=()=>screen.close();
+ screen.onclose=()=>{
+  reviewVideo.pause();reviewVideo.removeAttribute('src');reviewVideo.load();reviewEnd=null;
+  for(const [node,home] of homes)home.replaceWith(node);
+  homes.clear();$('cleanerExport').textContent='Export Full Video';
+  if(resume)editVideo.play().catch(()=>{});
+ };
+ reviewVideo.ontimeupdate=()=>{
+  if(reviewEnd!=null&&reviewVideo.currentTime>=reviewEnd){reviewEnd=null;reviewVideo.pause();}
+ };
  const reviewOrder=()=>[...regions].sort((a,b)=>a.start-b.start||a.end-b.end);
  const stateFor=region=>selected(region)>=0?'confirmed':region.rejected?'rejected':'unreviewed';
  const stateLabel={confirmed:'Confirmed',rejected:'Rejected · Keep footage',unreviewed:'Unreviewed'};
  function updateReview(){
   const ordered=reviewOrder(),index=ordered.indexOf(activeMatch);
+  $('reviewCount').textContent=ordered.length+' detected';
+  reopen.hidden=!ordered.length&&!cleanerTask;
   reviewTools.hidden=!ordered.length&&!history.length&&!cuts.length;
   if(reviewTools.hidden){if(exportBox.parentElement===reviewTools)exportHome.after(exportBox);}
   else if(exportBox.parentElement!==reviewTools)reviewTools.append(exportBox);
@@ -55,7 +97,12 @@
   activeMatch=region;
   for(const marker of markers.children)markerState(marker,marker.match);
   const at=Math.max(0,region.start-1);
-  review(at);window.centerTimeline?.(at,region.start);updateReview();
+  review(at);updateReview();
+  if(screen.open){
+   const row=[...$('negativeResults').children].find(node=>node.match===region);
+   row?.scrollIntoView({block:'nearest'});return;
+  }
+  window.centerTimeline?.(at,region.start);
   if(from){
    $('cleanerMatchPosition').focus({preventScroll:true});
    $('player').scrollIntoView({block:'start',behavior:'instant'});
@@ -67,6 +114,7 @@
   if(activeMatch)review(Math.max(0,activeMatch.start-1),activeMatch.end);
  };
  $('cleanerReturn').onclick=()=>{
+  if(screen.open){$('reviewList').scrollTop=0;return;}
   $('cleanerPanel').open=true;
   const row=[...$('negativeResults').children].find(row=>row.match===(listReturn?.region??activeMatch));
   if(row&&listReturn){
@@ -161,7 +209,7 @@
   const game=cleanerLibrary.find(g=>g.id===$('cleanerProfile').value);
   const refs=game?.refs.filter(r=>r.kind==='negative')||[];
   $('cleanerTest').disabled||=!refs.length;
-  for(const v of game?.videos||[])refs.push({label:v.label+' (video)'});
+  for(const v of game?.videos||[])refs.push({label:v.label});
   $('cleanerReferences').textContent=refs.length?refs.length+' active reference'+(refs.length===1?'':'s')+' · '+refs.map(r=>r.label).join(', '):'No active negative references.';
   $('cleanerProfile').disabled=$('cleanerPreset').disabled=$('cleanerSensitivity').disabled=busy;
   cleanerMinimum.disabled=busy;
@@ -175,6 +223,10 @@
   if(history.length>20)history.shift();
  }
  function review(start,end=null){
+  if(screen.open){
+   reviewEnd=end;reviewVideo.pause();reviewVideo.currentTime=start;
+   if(end)reviewVideo.play().catch(()=>{});return;
+  }
   if(previewLocked&&(start<settings().start||start>=settings().end)){
    notice('Choose Full Recording to review sections outside the locked clip.');return;
   }
@@ -233,6 +285,7 @@
   if(busy)return;
   const isExport=task.kind==='cleaner-export',kind=isExport?'cleaner-export':'cleaner';
   const session=isExport?exportSession:cleanerSession;
+  if(!isExport&&!task.data.saveSequence)openReview();
   const began=performance.now();
   cleanerTask=task;busy=true;activeJobKind=kind;reviewEnd=null;controls();
   notice('');$('progress').hidden=false;$('aiTiming').hidden=true;
@@ -271,6 +324,7 @@
       $('episodeResults').replaceChildren();
       if(page.episodes){season.open=true;seasonResults(page,state.profile);}
       showResult(page,state.profile);
+      if(screen.open&&regions.length)reviewVideo.currentTime=Math.max(0,reviewOrder()[0].start-1);
      }
      break;
     }
@@ -313,8 +367,12 @@
  async function saveVideo(external){
   if(busy)return;
   const profile=currentGame().id;
-  const videoPath=external?$('sequencePath').value.trim():'';
-  if(external&&!videoPath)return $('libraryError').textContent='Enter a video path.';
+  let videoPath='';
+  if(external){
+   try{[videoPath]=await api('choose-media',{kind:'video'});}
+   catch(e){$('libraryError').textContent=e.message;return;}
+   if(!videoPath)return;
+  }
   if(!external&&(!source||!valid()))return $('libraryError').textContent='Select a recording range first.';
   try{
    const id=source?.id||(await api('import',{path:videoPath})).id;
@@ -398,6 +456,7 @@
     $('subtitleEnabled').checked||window.mascotEdit?.active()||
     window.textOverlays?.().length||window.imageReveals?.().length;
  }
+ let detectionSummary='';
  function exportHint(){
   const label=$('fullDuration');
   if(!source){
@@ -406,6 +465,11 @@
    return;
   }
   const {covered,remaining,ranges}=exportPlan();
+  const status='Original '+fmt(source.duration,true)+' · Cleaned '+fmt(remaining,true)+' · '+cuts.length+' selected · '+fmt(covered,true)+' to remove'+detectionSummary;
+  if($('cleanerStatus').textContent!==status){
+   $('cleanerStatus').textContent=status;
+   $('cleanerRemovedDuration').textContent=fmt(covered,true)+' to remove';
+  }
   const s=settings(),render=requiresRender(s);
   const full={...s,start:0,end:source.duration,reveal:s.reveal?{...s.reveal,time:s.start+s.reveal.time}:null};
   const expected=render?window.segmentDuration(full):remaining;
@@ -434,6 +498,7 @@
  cleanerExportMode.onchange=exportHint;
  $('cleanerExport').onclick=()=>{
   if(!source||busy)return;
+  if(screen.open)screen.close();
   if(requiresRender(settings()))return exportEdited(true);
   const task={kind:'cleaner-export',data:{request:crypto.randomUUID().replaceAll('-',''),source:source.id,
    mode:cleanerExportMode.value,cuts:window.editCuts(),manual_cuts:window.manualCuts()}};
@@ -472,15 +537,13 @@
  }
  function draw(){
   markers.replaceChildren();$('negativeResults').replaceChildren();
-  exportHint();window.drawOverview?.();
+  window.drawOverview?.();
   if(!source){$('cleanerStatus').textContent='Import a recording to get started.';window.cleanerControls();return;}
-  const {covered,remaining}=exportPlan();
-  $('cleanerStatus').textContent='Original '+fmt(source.duration,true)+' · Cleaned '+fmt(remaining,true)+' · '+cuts.length+' selected · '+fmt(covered,true)+' to remove';
-  $('cleanerRemovedDuration').textContent=fmt(covered,true)+' to remove';
   const union=regions.filter(r=>!r.possible).sort((a,b)=>a.start-b.start);
   let total=0,priorEnd=0;
   for(const r of union){total+=Math.max(0,r.end-Math.max(priorEnd,r.start));priorEnd=Math.max(priorEnd,r.end);}
-  if(elapsed!=null)$('cleanerStatus').textContent+=' · Detected '+fmt(total,true)+' · '+elapsed.toFixed(2)+'s elapsed';
+  detectionSummary=elapsed==null?'':' · Detected '+fmt(total,true)+' · '+elapsed.toFixed(2)+'s elapsed';
+  exportHint();
   if(!regions.length&&elapsed!=null){
    const message=document.createElement('p');message.className='hint';
    message.textContent=profile==='sequence'?'No complete sequence matched.':diagnostics.some(d=>d.score!=null)?'No sections passed verification. See the individual reference scores above.':'No reference fit the scan region at this resolution. Check the area to recognize and where Cleaner should look.';
@@ -623,7 +686,7 @@
  };
  $('cleanerPanel').ontoggle=()=>{tracks();updateReview();};
  function skipRemoved(){
-  if(reviewEnd!=null&&absoluteClock()>=reviewEnd){reviewEnd=null;editVideo.pause();}
+  if(!screen.open&&reviewEnd!=null&&absoluteClock()>=reviewEnd){reviewEnd=null;editVideo.pause();}
   if(cuts.length)window.skipDeletedSegment?.();
  }
  for(const event of ['play','timeupdate'])editVideo.addEventListener(event,skipRemoved);

@@ -174,17 +174,35 @@
   row.className='action-group';title.textContent=name;
   row.append(title,...ids.map($));actions.append(row);
  };
- group('Highlight',['editIn','editOut','createHighlight']);
+ group('Highlights',['scan','editIn','editOut','createHighlight']);
  group('Edit video',['editSplit','segmentDelete','editUndo','editRedo','editSave']);
  $('editSave').textContent='Save Project';$('editSave').disabled=true;
+ const addBar=document.createElement('div');addBar.className='action-group add-tools';
+ addBar.innerHTML='<strong>Add to Video</strong>';
+ const launch=(id,label)=>{
+  const button=document.createElement('button');button.textContent=label;
+  button.onclick=()=>{
+   const tool=$(id);tool.open=true;
+   tool.querySelector('summary').scrollIntoView({block:'nearest'});
+  };
+  addBar.append(button);
+ };
+ addBar.append($('shortAdd'));
+ launch('subtitlePanel','Add Subtitles');launch('audioSettings','Add Sound');launch('mascotStudio','Add Mascot');
+ addBar.append($('addReveal'));actions.append(addBar);
  const exports=document.createElement('section');exports.className='export-actions';
  exports.innerHTML='<div><output id="highlightDuration"></output></div><div><output id="fullExpected"></output></div><small id="fullDuration"></small><small id="fullMethod"></small>';
  for(const [i,id,title] of [[0,'export','Export Highlight'],[1,'cleanerExport','Export Full Video']]){
   $(id).textContent=title;exports.children[i].prepend($(id));
  }
- actions.before(exports);window.updateExportPlan();
+ const exportLabel=document.createElement('strong');exportLabel.textContent='Export';exports.prepend(exportLabel);
+ actions.after(exports);window.updateExportPlan();
  const frameBar=document.querySelector('.preview-frame-tools');
- frameBar.append($('editFull'),inspector.querySelector('#editVolume').parentElement);
+ const playback=document.createElement('strong');playback.textContent='Playback';frameBar.prepend(playback);
+ frameBar.append($('editFull'),inspector.querySelector('#editVolume').parentElement,$('editSpeed').parentElement);
+ $('captureFrame').textContent='Save Frame';
+ const paths=document.createElement('details');paths.innerHTML='<summary>Open from a path</summary>';
+ const pathline=$('importPath').parentElement;pathline.before(paths);paths.append(pathline);
  const wide=matchMedia('(min-width:1050px)');
  function dockTools(){
   if(wide.matches)document.querySelector('.workspace>.export .panel-head').after(inspector);
