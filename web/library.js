@@ -83,8 +83,10 @@ async function display(state) {
     audio.onclick=()=>run(async()=>{
      const [path]=await api('choose-media',{kind:'audio'});
      if(!path)return;
+     const name=prompt('Audio label (include Intro, Outro or Credits to color matches)',path.split(/[\\/]/).pop().replace(/\.[^.]+$/,''));
+     if(name==null)return;
      $('libraryError').textContent='Preparing audio fingerprint...';
-     await display(await api('match-reference',{method:'audio',profile:game.id,path}));
+     await display(await api('match-reference',{method:'audio',profile:game.id,path,name}));
      $('libraryError').textContent='Audio reference saved.';
     });
     pair.textContent='Match Start & End';

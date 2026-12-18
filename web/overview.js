@@ -51,6 +51,10 @@
    if(start>=s.start&&start<=s.end)button.title+=' · edited '+fmt(window.editedClock(start,s),true);
    button.setAttribute('aria-label',button.title);
    button.style.cssText='background:'+colors[kind]+';left:'+Math.min(99.6,100*start/source.duration)+'%;width:'+100*Math.max(0,end-start)/source.duration+'%;top:'+rows.get(kind)*7+'px';
+   if(kind==='Removed'){
+    button.style.background=panel==='cleanerPanel'?window.cleanerCategory(start,end):'#e55196';
+    button.style.minWidth='0';button.style.left=100*start/source.duration+'%';
+   }
    button.onpointerdown=e=>e.stopPropagation();
    button.onclick=e=>{
     e.stopPropagation();if(busy)return;
