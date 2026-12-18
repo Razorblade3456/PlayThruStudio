@@ -20,23 +20,36 @@
  $('editTransport').before($('preview').parentElement);
  const lane=document.createElement('section');
  lane.id='editedLane';lane.hidden=true;
- lane.innerHTML='<div class="edited-head"><strong>Edited timeline</strong><output id="editedPosition"></output><small>Shift-drag the filmstrip to set a range</small><button type="button" id="segmentWhole">Use entire recording</button></div><div id="segmentTrack" aria-label="Edited video segments" tabindex="0"></div><div class="join-tools"><label><input id="segmentRipple" type="checkbox" checked> Ripple Delete</label><label>Join<select id="segmentJoin"></select></label><label>Transition<select id="segmentFade"><option value="instant">Instant cut</option><option value="fade">Fade to black</option></select></label><label id="segmentFadeTime">Total fade (s)<input id="segmentFadeLength" type="number" min=".1" max="4" step=".1" value=".5"></label></div>';
+ lane.innerHTML='<div class="edited-head"><strong>Edited timeline</strong><output id="editedPosition"></output><small>Shift-drag the filmstrip to set a range</small><button type="button" id="segmentWhole">Use entire recording</button></div><div id="segmentTrack" aria-label="Edited video segments" tabindex="0"></div><div class="join-tools"><label><input id="segmentRipple" type="checkbox" checked> Ripple Delete</label><label>Removed section<select id="segmentJoin"></select></label><button id="restoreRemoval" type="button">Restore Section</button><label>Transition<select id="segmentFade"><option value="instant">Instant cut</option><option value="fade">Fade to black</option></select></label><label id="segmentFadeTime">Total fade (s)<input id="segmentFadeLength" type="number" min=".1" max="4" step=".1" value=".5"></label></div>';
  $('previewFilmstrip').after(lane);
  const track=$('segmentTrack'),head=document.createElement('i'),black=document.createElement('div');
  head.className='filmstrip-playhead';
  black.className='segment-black';black.hidden=true;editPlayer.append(black);
- let splits=[],cuts=[],selected=null,ripple=true,previewFades=[];
+ let splits=[],cuts=[],selected=null,ripple=true,previewFades=[],playbackCuts=[];
  const epsilon=.001;
  const minLength=()=>Math.max(.04,1/Math.max(1,source?.fps||30));
  const clipClock=t=>Math.round(t*1000)/1000;
  const same=(a,b)=>Math.abs(a-b)<epsilon;
  const touches=(a,b,range)=>range[0]<b-epsilon&&range[1]>a+epsilon;
+ // Keep the editable lists separate for undo, but use their union for playback and export.
+ window.removalPlan=(s=settings())=>{
+  const merged=[];
+  for(const [a,b,fade=0] of [...(s.manual_cuts||[]),...(s.cuts||[])].sort((x,y)=>x[0]-y[0])){
+   const last=merged.at(-1);
+   if(last&&a<=last[1]){
+    last[1]=Math.max(last[1],b);
+    last[2]=Math.max(last[2],fade);
+   }else merged.push([a,b,fade]);
+  }
+  return merged;
+ };
  function segments(s){
-  const bounds=[s.start,...splits,...cuts.flatMap(cut=>cut.slice(0,2)),s.end];
+  const removed=window.removalPlan(s);
+  const bounds=[s.start,...splits,...removed.flatMap(cut=>cut.slice(0,2)),s.end];
   const points=[...new Set(bounds.filter(t=>t>=s.start&&t<=s.end))].sort((a,b)=>a-b);
   return points.slice(1).map((end,i)=>{
    const start=points[i];
-   return {start,end,deleted:cuts.some(cut=>touches(start,end,cut))};
+   return {start,end,deleted:removed.some(cut=>touches(start,end,cut))};
   });
  }
  function retained(s){
@@ -53,22 +66,25 @@
  function outputLength(s){
   const end=window.imageRevealEnd?.(s)??s.end;
   const r=s.reveal,at=s.start+(r?.time||0);
-  const hold=r?.freeze&&at<end&&!cuts.some(([a,b])=>at>=a&&at<b)?r.freeze_duration:0;
+  const hold=r?.freeze&&at<end&&!window.removalPlan(s).some(([a,b])=>at>=a&&at<b)?r.freeze_duration:0;
   return editedLength({...s,end})+hold;
  }
  function chosen(s){return segments(s).find(p=>!p.deleted&&selected&&same(selected.start,p.start)&&same(selected.end,p.end));}
  function joinRow(){return cuts.find(c=>String(c[0])===$('segmentJoin').value);}
- function joins(s){
-  return cuts.filter(([a,b])=>a>s.start+epsilon&&b<s.end-epsilon);
+ function removalChoices(s){
+  return [...cuts.map(c=>[c,String(c[0]),'Manual']),...s.cuts.map((c,i)=>[c,'cleaner-'+i,'Cleaner'])]
+   .sort(([a],[b])=>a[0]-b[0]);
  }
  function joinControls(){
-  const row=joinRow();
+  $('restoreRemoval').disabled=busy||!$('segmentJoin').value;
+  const cut=joinRow();
+  const row=cut&&cut[0]>0&&cut[1]<source.duration?cut:null;
   $('segmentFade').disabled=busy||!row;$('segmentFade').value=row?.[2]?'fade':'instant';
   $('segmentFadeTime').hidden=!row?.[2];
   if(row?.[2])$('segmentFadeLength').value=row[2];
  }
  window.editedClock=(t,s,live=false)=>{
-  const spans=s.removalRanges??=[...s.manual_cuts,...s.cuts].sort((a,b)=>a[0]-b[0]);
+  const spans=s.removalRanges??=window.removalPlan(s);
   let elapsed=0,cursor=s.start;
   for(const [a,b] of spans){
    if(a>=t)break;
@@ -111,9 +127,11 @@
  function paint(){
   lane.hidden=!source||!valid();
   if(lane.hidden)return;
-  const s=settings(),parts=segments(s),removed=joins(s),old=joinRow(),length=ripple?editedLength(s):s.end-s.start;
+  window.updateExportPlan?.();
+  const s=settings(),parts=segments(s),removed=removalChoices(s),old=$('segmentJoin').value,length=ripple?editedLength(s):s.end-s.start;
   const kept=retained(s);
-  previewFades=removed.flatMap(([a,b,fade])=>{
+  playbackCuts=window.removalPlan(s);
+  previewFades=playbackCuts.flatMap(([a,b,fade])=>{
    const left=kept.find(p=>same(p.end,a)),right=kept.find(p=>same(p.start,b));
    return fade&&left&&right?[[a,b,Math.min(fade/2,(a-left.start)/2),Math.min(fade/2,(right.end-b)/2)]]:[];
   });
@@ -136,8 +154,8 @@
    track.append(block);
   }
   track.append(head);
-  $('segmentJoin').replaceChildren(...removed.map(c=>new Option(fmt(c[0],true)+' → '+fmt(c[1],true),String(c[0]))));
-  if(removed.includes(old))$('segmentJoin').value=String(old[0]);
+  $('segmentJoin').replaceChildren(...removed.map(([c,key,label])=>new Option(label+' '+fmt(c[0],true)+' → '+fmt(c[1],true),key)));
+  if(removed.some(([,key])=>key===old))$('segmentJoin').value=old;
   $('segmentJoin').disabled=busy||!removed.length;
   $('segmentRipple').checked=ripple;
   controls();updateClock();paintFade();
@@ -176,7 +194,7 @@
   let merged=[part.start,part.end,0];
   cuts=cuts.filter(cut=>{
    if(cut[0]>merged[1]+epsilon||cut[1]<merged[0]-epsilon)return true;
-   merged=[Math.min(cut[0],merged[0]),Math.max(cut[1],merged[1]),0];return false;
+   merged=[Math.min(cut[0],merged[0]),Math.max(cut[1],merged[1]),Math.max(merged[2],cut[2]||0)];return false;
   });
   cuts=[...cuts,merged].sort((a,b)=>a[0]-b[0]);
   selected=null;changed();$('segmentJoin').value=String(merged[0]);joinControls();
@@ -185,6 +203,14 @@
  };
  $('segmentRipple').onchange=()=>{ripple=$('segmentRipple').checked;changed();};
  $('segmentJoin').onchange=joinControls;
+ $('restoreRemoval').onclick=()=>{
+  if(busy||!source)return;
+  const row=joinRow(),key=$('segmentJoin').value;
+  if(row)cuts=cuts.filter(item=>item!==row);
+  else if(key.startsWith('cleaner-'))window.restoreConfirmedRemoval(Number(key.slice(8)));
+  else return;
+  selected=null;changed();
+ };
  $('segmentFade').onchange=()=>{const row=joinRow();if(row){row[2]=$('segmentFade').value==='fade'?.5:0;changed();}};
  $('segmentFadeLength').onchange=e=>{const row=joinRow();if(row&&e.target.validity.valid&&e.target.value){row[2]=e.target.valueAsNumber;changed();}else joinControls();};
  function paintFade(){
@@ -200,8 +226,8 @@
   black.hidden=opacity<=0;black.style.opacity=opacity;
  }
  window.skipDeletedSegment=(starting=false)=>{
-  if(!cuts.length||!source||!highlight||original||(!starting&&editVideo.paused)||editVideo.seeking)return;
-  const t=absoluteClock(),row=cuts.find(([a,b])=>t>=a-epsilon&&t<b-epsilon);
+  if(!source||!highlight||original||(!starting&&editVideo.paused)||editVideo.seeking)return;
+  const t=absoluteClock(),row=playbackCuts.find(([a,b])=>t>=a-epsilon&&t<b-epsilon);
   if(!row)return;
   const s=settings();
   if(row[1]>=s.end-epsilon){editVideo.pause();seekAbsolute(s.end);return true;}
@@ -218,9 +244,9 @@
  document.addEventListener('click',event=>{
   if(event.target.closest('#editOriginal,#returnFull,#preview'))paintFade();
  });
- document.addEventListener('recordingchange',()=>{splits=[];cuts=[];selected=null;ripple=true;previewFades=[];black.hidden=true;});
+ document.addEventListener('recordingchange',()=>{splits=[];cuts=[];selected=null;ripple=true;previewFades=[];playbackCuts=[];black.hidden=true;});
  window.paintSegments=paint;window.segmentControls=controls;window.segmentDuration=outputLength;
- window.segmentIsDeleted=time=>cuts.some(([a,b])=>time>=a&&time<b);
+ window.segmentIsDeleted=time=>[...cuts,...(window.editCuts?.()||[])].some(([a,b])=>time>=a&&time<b);
  window.manualCuts=()=>cuts.map(c=>c.slice());
  window.segmentPoints=()=>[timelineClock(),...splits,...cuts.flatMap(c=>c.slice(0,2))];
  window.segmentState=()=>({splits:splits.slice(),cuts:window.manualCuts(),ripple});

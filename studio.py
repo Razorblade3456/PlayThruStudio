@@ -410,14 +410,14 @@ def render(s,data,preview=False,progress=lambda *a:None,cancel=None):
     folder=CACHE if preview else EXPORTS; folder.mkdir(parents=True,exist_ok=True)
     mid=uuid.uuid4().hex; name=re.sub(r'[^\w.-]+','_',Path(s['name']).stem,flags=re.ASCII).strip('._')[:60] or 'gameplay'
     final=folder/(f'preview_{mid}.mp4' if preview else f'{name}_{int(start):06d}_{layout}_{mid[:8]}.mp4')
-    if not preview and (data.get('manual_edit') or data.get('manual_cuts')):
+    if not preview and (data.get('manual_edit') or data.get('manual_cuts') or data.get('cuts')):
         copied=editor.copy_manual_edit(sys.modules[__name__],s,data,start,end,w,h,audio,final,progress,cancel)
         if copied:
             with LOCK:MEDIA[mid]=final
             return dict(media=mid,name=final.name,path=str(final),duration=copied,size=final.stat().st_size,layout=layout,manual_joined=True)
     tmp=final.with_suffix('.partial.mp4')
     args=['-ss',f'{start:.6f}','-i',str(s['path']),'-t',f'{output_duration:.6f}','-map',f"0:{s['video_index']}"]
-    subtitle_doc=subtitles.project(DATA,s,start,end) if data.get('subtitle_enabled') is True else None
+    subtitle_doc=editor.export_subtitles(subtitles,DATA,s,start,end,data) if data.get('subtitle_enabled') is True else None
     burn=bool(subtitle_doc and subtitle_doc['words'])
     suffix=',ass=captions.ass' if burn else ''
     text=None if preview else text_overlays.script(data,w,h,start,end,duration-clip_duration)
@@ -517,7 +517,9 @@ def start_job(kind, data, previous=None):
         else:
             mode=data.get('mode','fast')
             if mode not in ('fast','precise'):raise ValueError('Choose Fast Export or Precise Export.')
-            scopes=cleaner_export.retained_ranges(s['duration'],data.get('cuts',[]))
+            plan=cleaner_export.removal_plan(s['duration'],data.get('cuts',[]),data.get('manual_cuts',[]))
+            scopes=cleaner_export.retained_ranges(s['duration'],[row[:2] for row in plan])
+            fades={(a,b):fade for a,b,fade in plan if fade and a>0 and b<s['duration']}
     elif kind in ('cinematics','combine'):
         audio=audio_for(s,data.get('audio'))
         if kind=='cinematics':ai_local.require_packages({'scenedetect':'scenedetect',**ai_local.VISION_PACKAGES})
@@ -570,6 +572,9 @@ def start_job(kind, data, previous=None):
         if kind=='preview' and data.get('quality') and cancel.is_set():raise ai_worker.Cancelled('Preview cancelled.')
         monitor.update(p,msg)
         with LOCK: JOBS[jid].update(progress=round(p),message=msg)
+    def render_progress(p,msg):
+        joining=kind in ('export','mascot') and (data.get('cuts') or data.get('manual_cuts'))
+        update(p*.65 if joining else p,msg)
     def worker():
         with activity.capture(monitor.add):process_job()
     def process_job():
@@ -586,16 +591,16 @@ def start_job(kind, data, previous=None):
                 result=editor.cached_preview(sys.modules[__name__],s,data,update)
             elif kind=='mascot':
                 import mascot
-                result=mascot.export(sys.modules[__name__],s,data,update,cancel)
+                result=mascot.export(sys.modules[__name__],s,data,render_progress,cancel)
             elif kind in assistant_tools.KINDS:result=assistant_tools.run(sys.modules[__name__],s,data,kind,update,cancel)
             elif kind=='cleaner':
                 import sequence_finder
                 result=sequence_finder.run(sys.modules[__name__],s,data,update,cancel)
-            elif kind=='cleaner-export':result=cleaner_export.export(sys.modules[__name__],s,scopes,mode,update,cancel)
+            elif kind=='cleaner-export':result=cleaner_export.export(sys.modules[__name__],s,scopes,mode,update,cancel,fades)
             elif kind=='cinematics':result=cinematics.detect(sys.modules[__name__],DATA,s,data,audio,update)
             elif kind=='combine':result=cinematics.combine(sys.modules[__name__],s,scopes,audio,update)
             elif kind=='subtitles': result=subtitles.generate(sys.modules[__name__],s,data,update)
-            elif kind!='analyze': result=render(s,data,kind=='preview',update,cancel if kind=='export' else None)
+            elif kind!='analyze': result=render(s,data,kind=='preview',render_progress,cancel if kind=='export' else None)
             elif prepared: result=references.scan(sys.modules[__name__],s,prepared,count,audio,update,scopes=scopes,seconds=seconds if 'seconds' in data else None)
             else:result=rank_signals(recording_signals(s,audio,update),s['duration'],seconds,count,audio,update,scopes)
             if kind in ('export','mascot') and (data.get('cuts') or data.get('manual_cuts')) and not result.get('manual_joined') and not (data.get('mascot') or {}).get('transparent'):
@@ -627,8 +632,10 @@ SOUND_LOCK=threading.Lock()
 REFERENCE_PREVIEW_LOCK=threading.Lock()
 
 
-def pick_file():
+def pick_file(media=False):
     code='import tkinter as t; from tkinter import filedialog; r=t.Tk(); r.withdraw(); r.attributes("-topmost", True); print(filedialog.askopenfilename(title="Import gameplay recording",filetypes=[("Gameplay recordings","*.mp4 *.mkv *.mov *.webm *.m4v"),("All files","*.*")])); r.destroy()'
+    if media:
+        code=code.replace('Import gameplay recording','Choose a reveal').replace('Gameplay recordings','Images and videos').replace('*.m4v','*.m4v *.png *.jpg *.jpeg *.webp')
     p=run_cmd([sys.executable,'-c',code],capture_output=True,text=True,encoding='utf-8',errors='replace',env={**os.environ,'PYTHONIOENCODING':'utf-8'})
     if p.returncode: raise ValueError('Native file picker unavailable. Paste the full recording path instead.')
     return p.stdout.strip()
@@ -814,8 +821,13 @@ class Handler(BaseHTTPRequestHandler):
                 finally:BUSY.release()
             elif path=='/api/import': result=import_source(data.get('path',''))
             elif path=='/api/reveal-video':
-                selected=data.get('path') or pick_file()
-                result=image_reveal.store_video(sys.modules[__name__],selected) if selected else {'cancelled':True}
+                selected=data.get('path') or pick_file(media=True)
+                if selected and Path(selected).suffix.lower() in ('.png','.jpg','.jpeg','.webp'):
+                    import base64 as b64
+                    image=Path(selected)
+                    if image.stat().st_size>12*1024*1024:raise ValueError('Choose an image under 12 MB.')
+                    result=dict(image_reveal.store(DATA,{'image':b64.b64encode(image.read_bytes()).decode()}),kind='image',name=image.name)
+                else:result=image_reveal.store_video(sys.modules[__name__],selected) if selected else {'cancelled':True}
             elif path=='/api/reveal-video-proxy':
                 if not REFERENCE_PREVIEW_LOCK.acquire(blocking=False):
                     raise ValueError('Wait for the current reference video preview.')

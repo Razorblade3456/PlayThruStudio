@@ -259,7 +259,9 @@ function payload(s,c,transparent){
  return {...s,mascot:{atlas:canvas.toDataURL().split(',')[1],frames,size:c.size,x:c.x,y:c.y,transparent,
   ...(ghost?{flickFloat:c.flickFloat}:{})}};
 }
-async function exportOne(s,c,alpha){s={...s,text_overlays:window.textOverlays?.()||[],image_reveals:window.imageReveals?.()||[]};let done=false;await job('mascot',payload(s,c,alpha),r=>{displayExport(r);done=true;});return done;}
+async function exportOne(s,c,alpha){s={text_overlays:window.textOverlays?.()||[],image_reveals:window.imageReveals?.()||[],...s};
+ if(s.subtitle_range&&!$('msWhole').checked)c={...c,events:c.events.map(event=>({...event,t:event.t+s.subtitle_range[0]}))};
+ let done=false;await job('mascot',payload(s,c,alpha),r=>{displayExport(r);done=true;});return done;}
 async function selection(){if($('msWhole').checked&&source)return {...settings(),start:0,end:source.duration,footage:'entire',mascot_whole:true,subtitle_enabled:false};if(!valid())throw Error('Select valid clip timestamps first.');const s=settings();s.subtitle_enabled=await prepareSubtitleExport(s);return s;}
 for(const id of ['msAlpha','msQueue'])$(id).onclick=async()=>{try{if(busy)return;const s=await selection(),c=config();if(id==='msQueue'){queue.push([s,c]);$('msBatch').textContent='Export queue ('+queue.length+')';}else await exportOne(s,c,id==='msAlpha');}catch(e){notice(e.message,true);}};
 $('msBatch').onclick=async()=>{while(!busy&&queue.length){if(!await exportOne(...queue[0],false))break;queue.shift();$('msBatch').textContent='Export queue ('+queue.length+')';}};

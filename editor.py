@@ -144,6 +144,18 @@ def freeze_seconds(reveal):
     return length
 
 
+def export_subtitles(subtitles,root,source,start,end,data):
+    left,right=data.get('subtitle_range',(start,end))
+    if not start<=left<right<=end+.005:raise ValueError('Check the subtitle range.')
+    doc=subtitles.project(root,source,left,right)
+    if left==start:return doc
+    def shift(word):
+        item={**word,'start':word['start']+left-start,'end':word['end']+left-start}
+        if word.get('parts'):item['parts']=list(map(shift,word['parts']))
+        return item
+    return {**doc,'words':list(map(shift,doc['words']))}
+
+
 def timed_subtitles(doc,data):
     r=data.get('reveal') or {}
     hold=freeze_seconds(r)
@@ -394,17 +406,18 @@ def copy_manual_edit(studio,source,data,start,end,width,height,audio,final,progr
     """Copy an effect-free edit when all of its requested cuts are safe keyframes."""
     if (width,height)!=(source['width'],source['height']) or data.get('framing')=='blur':
         return None
-    effects=('cuts','text_overlays','image_reveals','subtitle_enabled','reveal','sound','sounds','_sound_files')
+    effects=('text_overlays','image_reveals','subtitle_enabled','reveal','sound','sounds','_sound_files')
     if any(data.get(name) for name in effects) or data.get('volume',1)!=1 or data.get('picture_zoom',1)!=1:
         return None
     original_audio=source['audio']
     if len(original_audio)>1 or (original_audio and audio!=original_audio[0]['index']):
         return None
-    cuts=data.get('manual_cuts',[])
-    if not isinstance(cuts,list) or not all(isinstance(c,(tuple,list)) and len(c)==3 and c[2]==0 for c in cuts):
-        return None
     clean=studio.cleaner_export
-    spans=remaining_ranges([(start,end)],[c[:2] for c in cuts],source['duration'])
+    cuts=clean.removal_plan(source['duration'],data.get('cuts',[]),data.get('manual_cuts',[]))
+    if any(fade for _,_,fade in cuts):return None
+    spans=[(start,end)]
+    for a,b,_ in cuts:
+        spans=remaining_ranges(spans,[(a,b)],source['duration'])
     if not spans:raise ValueError('The removals cover the entire selected clip.')
     expected=sum(b-a for a,b in spans)
     original=clean.metadata(studio,source['path'],cancel)['streams']
@@ -465,12 +478,22 @@ def cut_export(studio,result,data,progress,cancel=None):
                     if not math.isfinite(fade) or not 0<=fade<=4:raise ValueError('Choose a fade from 0 to 4 seconds.')
                     if fade:fades[a,b]=fade/2
         if not cuts:return result
+        # Fade the actual join even when another removal extends the gap.
+        merged=[]
+        for left,right in sorted(cuts):
+            fade=fades.get((left,right),0)
+            if merged and left<=merged[-1][1]:
+                a,b,prior=merged[-1]
+                merged[-1]=(a,max(right,b),max(prior,fade))
+            else:merged.append((left,right,fade))
+        fades={(a,b):f for a,b,f in merged}
+        cuts=[(a,b) for a,b,_ in merged]
         spans=[(0,info['duration'])]
         for a,b in cuts:
             b=min(b,info['duration'])
             if a<b:spans=remaining_ranges(spans,[(a,b)],info['duration'])
         if not spans:raise ValueError('The removals cover the entire selected clip.')
-        progress(92,'Joining retained footage')
+        progress(65,'Joining retained footage')
         filters=[];streams=[]
         for i,(a,b) in enumerate(spans):
             length=b-a
@@ -489,7 +512,11 @@ def cut_export(studio,result,data,progress,cancel=None):
         filters.append(f'{"".join(streams)}concat=n={len(spans)}:v=1:a={int(has_audio)}[video]'+('[audio]' if has_audio else ''))
         args=['-i',str(path),'-filter_complex_threads','2','-filter_complex',';'.join(filters),'-map','[video]','-c:v','libx264','-threads','4','-preset','fast','-crf','18']
         if has_audio:args+=['-map','[audio]','-c:a','aac','-b:a','256k']
-        studio.encode(args+['-movflags','+faststart'],temporary,lambda _:studio.cleaner_export.check(cancel))
+        total=sum(b-a for a,b in spans)
+        def joining(at):
+            studio.cleaner_export.check(cancel)
+            progress(65+min(33,33*max(0,at)/total),'Joining edited sections')
+        studio.encode(args+['-movflags','+faststart'],temporary,joining)
         checked=studio.probe(temporary)
         durations=[b-a for a,b in spans]
         if has_audio and not checked['audio']:raise ValueError('The retained clip lost its audio track.')

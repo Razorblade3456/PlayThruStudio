@@ -267,7 +267,7 @@
    let a=s.start,b=s.end;
    const resetInputs=()=>{$('start').value=fmt(s.start,true);$('end').value=fmt(s.end,true);};
    const stop=()=>{
-    dragging=false;blockPan=null;cancelAnimationFrame(autoFrame);cancelAnimationFrame(seekFrame);resetInputs();
+    dragging=false;blockPan=null;window.clearTimelineSnap();cancelAnimationFrame(autoFrame);cancelAnimationFrame(seekFrame);resetInputs();
     if(Math.abs(a-s.start)+Math.abs(b-s.end)<.002){seekAbsolute(initial);if(playing)editVideo.play().catch(()=>{});tracks();return;}
     checkpoint();
     const delta=s.start-a,clip=subtitleKey===clipSubtitleKey(s)&&subtitleDoc?structuredClone(subtitleDoc):null;
@@ -300,10 +300,13 @@
     const delta=(pointer-x)*scale+range.origin-origin;
     if(!moved&&Math.abs(pointer-x)<3&&!edge)return;
     moved=true;
-    const snap=t=>$('editSnap').checked?([0,source.duration,initial,...(window.segmentPoints?.()||[]).slice(1),...candidates.flatMap(c=>[c.start,c.end])].find(n=>Math.abs(t-n)<4*scale)??t):t;
-    if(edge==='start')a=clamp(snap(s.start+delta),0,b-.25);
-    else if(edge==='end')b=clamp(snap(s.end+delta),a+.25,source.duration);
-    else {a=clamp(snap(s.start+delta),0,source.duration-(s.end-s.start));b=a+s.end-s.start;}
+    const points=[0,source.duration,initial,...(window.segmentPoints?.()||[]).slice(1),
+      ...candidates.filter((_,i)=>i!==active).flatMap(c=>[c.start,c.end])];
+    if(edge==='start')a=clamp(s.start+delta,0,b-.25);
+    else if(edge==='end')b=clamp(s.end+delta,a+.25,source.duration);
+    else {a=clamp(s.start+delta,0,source.duration-(s.end-s.start));b=a+s.end-s.start;}
+    const snapped=window.snapTimelineRange(a,b,edge,scale,points);
+    if(snapped[1]-snapped[0]>=.25)[a,b]=snapped;
     if(Math.abs(a-s.start)+Math.abs(b-s.end)>.002){
      $('start').value=fmt(a,true);$('end').value=fmt(b,true);$('duration').textContent=fmt(b-a,true);
      target=edge==='end'?Math.max(a,b-1/(source.fps||30)):a;

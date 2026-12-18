@@ -35,10 +35,10 @@
   'Open Subtitles for the current clip. Select an available method and generate. Correct words and timings, choose a style and save the corrections.',
   'Review captions before exporting, especially game names.','Captions are saved for the selected clip range. Reopen that range to find its corrections.'],
  ['reveal','Reveal Effect','Guide attention to an area with zoom, an outline or a freeze.',
-  'Enable Reveal Effect. Select an area in the preview and set the start time. Adjust zoom and duration, then play through it.',
+  'Open Reveal and enable Highlight a Detail. Select an area in the preview and set the start time. Adjust zoom and duration, then play through it.',
   'Use a short freeze only when it adds time to read or inspect a detail.','A freeze adds time to the export. Review timed overlays on both sides of it.'],
  ['image','Media Reveal','Fade from gameplay into an image or reference video.',
-  'Choose Media Reveal and add an image or reference video. Set the start with the playhead, then set fade, duration and audio. Choose a Flick Reveal Reaction if you want him to react when the reveal starts.',
+  'Open Reveal and choose Add image or video. Set the start with the playhead, then set fade, duration and audio. Choose a Flick Reveal Reaction if you want him to react when the reveal starts.',
   'Start with Fit, a half-second fade and continued game audio. Wide images use the same blur strength as the gameplay background in vertical clips.','End clip with reference stops the clip at that reveal’s end. Video audio starts muted. Set reference start and end, then raise its volume if you want it in the export.'],
  ['mascot','Mascot Studio','Add an animated mascot or timed reaction.',
   'Open Mascot Studio, select a mascot and enable it. Drag it into position and insert reactions at the playhead. Flick animation lets you set idle frequency, hover and automatic reveal reactions.',
@@ -47,8 +47,8 @@
   'In Sound Library, import an audio file or open Extract Audio from Video. Open a video, mark Start and End, preview the selection, and save it as a named WAV.',
   'Listen at normal volume after mixing sound with game audio.','If a cue lands outside the clip, move its timing or extend the clip.'],
  ['export','Exporting Videos','Save a finished clip or the full cleaned recording.',
-  'For a Short, select framing and use Export selected clip. For the full recording, use the export box in Footage Cleaner and review the expected duration.',
-  'Use Fast Export for Cleaner and let Studio fall back when a cut needs precise encoding.','A Highlight Clip export follows the selected clip range. The Cleaner plan shows the expected full-recording duration.'],
+  'Choose Export Highlight for Start to End, or Export Full Video for the entire recording. Both include manual deletions and confirmed Cleaner cuts. Check the duration beside each button.',
+  'Use Fast Export for Cleaner and let Studio fall back when a cut needs precise encoding.','A Highlight Clip export follows the selected clip range. To recover a cut after reopening a project, select it under Removed section and click Restore Section.'],
  ['updates','Updating PlayThru Studio','Receive application code changes from your tracked Git branch.',
   'Open Settings and Updates. Check for updates and review the changes. Choose Download and Install Update, then Restart Application to confirm.',
   'Finish current jobs and save edits before restarting.','If the checkout has local changes or diverged, resolve them in GitHub Desktop before checking again. A failed restart can use the previous commit’s recovery branch.'],
@@ -153,7 +153,7 @@
  }catch{}
  const inspector=document.createElement('section');inspector.className='live-inspector';
  const heading=document.createElement('h3');heading.textContent='Editing tools';inspector.append(heading);
- const panels=['textToolPanel','mediaRevealPanel','revealToolPanel','mascotStudio','subtitlePanel','audioSettings'];
+ const panels=['textToolPanel','revealToolPanel','mascotStudio','subtitlePanel','audioSettings'];
  for(const id of panels){const panel=$(id);if(panel)inspector.append(panel);}
  const zoomLabel=$('editPictureZoom').parentElement;
  inspector.append(zoomLabel);
@@ -163,6 +163,26 @@
      '.filmstrip-ruler','#previewFilmstrip','.filmstrip-scroll','.preview-timeline-tools','#editedLane','.short-track']){
   for(const node of document.querySelectorAll('.sticky-preview '+selector))timelineDock.append(node);
  }
+ const projects=document.createElement('div');
+ projects.className='pathline saved-projects';
+ $('editOpen').textContent='Open Project';
+ projects.append($('editProjects'),$('editOpen'));
+ $('importPath').parentElement.after(projects);
+ const actions=timelineDock.querySelector('.edit-actions');
+ const group=(name,ids)=>{
+  const row=document.createElement('div'),title=document.createElement('strong');
+  row.className='action-group';title.textContent=name;
+  row.append(title,...ids.map($));actions.append(row);
+ };
+ group('Highlight',['editIn','editOut','createHighlight']);
+ group('Edit video',['editSplit','segmentDelete','editUndo','editRedo','editSave']);
+ $('editSave').textContent='Save Project';$('editSave').disabled=true;
+ const exports=document.createElement('section');exports.className='export-actions';
+ exports.innerHTML='<div><output id="highlightDuration"></output></div><div><output id="fullExpected"></output></div><small id="fullDuration"></small><small id="fullMethod"></small>';
+ for(const [i,id,title] of [[0,'export','Export Highlight'],[1,'cleanerExport','Export Full Video']]){
+  $(id).textContent=title;exports.children[i].prepend($(id));
+ }
+ actions.before(exports);window.updateExportPlan();
  const frameBar=document.querySelector('.preview-frame-tools');
  frameBar.append($('editFull'),inspector.querySelector('#editVolume').parentElement);
  const wide=matchMedia('(min-width:1050px)');

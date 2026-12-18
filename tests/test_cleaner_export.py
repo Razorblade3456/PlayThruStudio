@@ -44,6 +44,24 @@ class CleanerExportTest(unittest.TestCase):
         with patch.object(studio,'EXPORTS',self.root/'out'):
             return cleaner_export.export(studio,self.s,spans,mode,progress,cancel)
 
+    def test_full_edit_roundtrip_and_overlapping_fade(self):
+        import editor
+        project=dict(segments=dict(splits=[2,4],cuts=[[2,4,.6]]),cuts=[[3,5],[8,9]])
+        editor.projects(self.root,dict(name='Mixed edit',edit=project))
+        saved=editor.projects(self.root,{})['Mixed edit']
+        self.assertEqual(saved,project)
+        plan=cleaner_export.removal_plan(12,saved['cuts'],saved['segments']['cuts'])
+        self.assertEqual(plan,[(2,5,.6),(8,9,0)])
+        spans=cleaner_export.retained_ranges(12,[row[:2] for row in plan])
+        with patch.object(studio,'EXPORTS',self.root/'out'):
+            result=cleaner_export.export(studio,self.s,spans,'fast',lambda *_:None,fades={(2,5):.6})
+        streams=self.streams(result['path'])
+        self.assertEqual([s['codec_type'] for s in streams],['video','audio','audio'])
+        for stream in streams:self.assertAlmostEqual(float(stream['duration']),8,delta=.06)
+        frame=studio.run_cmd(self.ff+['-ss','2','-i',result['path'],'-frames:v','1',
+            '-pix_fmt','gray','-f','rawvideo','-'],capture_output=True,check=True).stdout
+        self.assertLess(sum(frame)/len(frame),12)
+
     def test_keyframe_copy_preserves_frames_and_both_audio_tracks(self):
         before=self.video.stat()
         input_frames=self.md5_frames(self.video)

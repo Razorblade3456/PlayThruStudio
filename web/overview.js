@@ -58,9 +58,10 @@
     if(previewLocked&&(start<s.start||start>s.end))return notice('Choose Full Recording to inspect this edit outside the locked preview.');
     editVideo.pause();seekTimeline(start);
     const tool=$(panel);
-    if(tool?.tagName==='DETAILS')tool.open=true;
+    const section=tool?.closest('details');
+    if(section)section.open=true;
     select?.();
-    tool?.querySelector('summary')?.scrollIntoView({block:'nearest'});
+    tool?.querySelector('summary,h4')?.scrollIntoView({block:'nearest'});
     update();
    };
    fragment.append(button);

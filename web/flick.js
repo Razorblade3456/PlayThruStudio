@@ -40,7 +40,7 @@
    if(blink>.9){
     path(g,'M-6 0 Q0 2 6 -1',null,ink,2);
    }else{
-    dot(g,0,.6,5.8,4.7+wide*2.4,ink);
+    dot(g,0,.6,5.8,5.1+wide*2,ink);
     dot(g,gaze,-.05-lookUp,2.35,3+wide,'#161110');
     dot(g,gaze-.85,-1.35-lookUp,1.05,1.1,cream);
     path(g,'M-5.6 -1.2 Q0 -4.7 5.5 -1.5',null,ink,1.4);
@@ -64,7 +64,8 @@
   const blink=pose==='double'?Math.sin(phase*2*Math.PI)**4:pose==='blink'?p:pose==='nod'?p*.19:pose==='sleep'?p:0;
   const wide=['found','shock','magnify'].includes(pose)?p:0;
   const grin=['smirk','smug','giggle'].includes(pose)?p:0;
-  eyes(g,towardCenter*(pose==='glance'?2.1*p:.85*p),pose==='up'?p*1.8:0,blink,wide);
+  const gaze=pose==='glance'?2.1*p:pose==='hover'?.65*p:pose==='drift'?-.65*p:.45*p;
+  eyes(g,towardCenter*gaze,pose==='up'?p*1.5:0,blink,wide);
   if(pose==='puzzled'&&p>.02){g.save();g.globalAlpha*=p;path(g,'M69 56 Q75 51 81 54',null,ink,1.1);g.restore();}
   path(g,'M43 73 L47 71 L49 73 M82 71 L85 69 L88 70',null,'#a57c68',1.1);
   g.save();g.translate(65,77);g.scale(1+.48*grin,1+.22*grin);
@@ -101,7 +102,7 @@
   const stretch=(id==='stretch'?p*.10:shock*.14),breath=id==='breath'?p*.026:id==='hover'?p*.012:0;
   const drift=id==='drift'?Math.sin(u*2*Math.PI)*p*3:0;
   const rise=id==='found'?p*5:id==='giggle'?Math.sin(u*Math.PI*4)*p*2.8:0;
-  const nod=id==='nod'?p:id==='puzzled'?-p*.65:0;
+  const nod=id==='nod'?p:id==='puzzled'?-p*.65:id==='glance'?-style.look*p*.42:0;
   g.save();g.globalAlpha*=1-(style.effects?(id==='flicker'?p*.30:shock*.39):0)-vanish*.96;
   g.translate(64+drift,92-rise);g.rotate(nod*.075);g.scale(1+breath-stretch*.18,1+stretch+breath);
   g.translate(-64,-92);
@@ -113,7 +114,12 @@
   if(id==='hat'&&p>.02){
    g.save();g.globalAlpha*=p;path(g,'M87 87 Q98 75 94 59 Q93 53 93 48 Q94 45 97 46 Q102 48 101 61 Q105 76 96 87Z',cream,ink,1.55);g.restore();
   }
-  cap(g,id==='hat'?p*4:0,nod);
+  if(id==='drift'||id==='breath'){
+   g.save();g.globalAlpha*=p;
+   path(g,'M91 84 Q97 91 102 '+(87-4*p)+' Q106 '+(84-4*p)+' 104 90 Q100 96 92 92',cream,ink,1.5);
+   g.restore();
+  }
+  cap(g,id==='hat'?p*3:0,nod);
   face(g,id,p,style.look,u);bowTie(g);
   g.restore();
   if(id==='flashlight'||id==='magnify')prop(g,id,p,angle);
@@ -172,11 +178,14 @@
    if(event.actorId==='flick'&&durations.has(event.pose)&&event.t>=0&&event.t<end)
     add(event.pose,clock(event.t,s),2);
   }
-  const intervals={low:[10,21],medium:[6,13],high:[3.5,8]}[c.flickFrequency]||[10,21];
+  const intervals={low:[7,13],medium:[5,10],high:[3.5,8]}[c.flickFrequency]||[7,13];
   let seed=c.seed>>>0,time=0,previous=-1;
   const random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
   while(c.flickIdle!==false&&(time+=intervals[0]+random()*(intervals[1]-intervals[0]))<end){
-   const pool=idles.filter(([id],index)=>index>1&&id!=='double'&&index!==previous);
+   const subtle=['breath','drift','glance','up','hat','smirk','glance','drift','breath'];
+   const pool=c.flickFrequency==='high'
+    ?idles.filter(([id],index)=>index>1&&id!=='double'&&index!==previous)
+    :subtle.filter(id=>id!==idles[previous]?.[0]).map(id=>[id]);
    const [id]=pool[Math.floor(random()*pool.length)];
    const next=idles.findIndex(([name])=>name===id);
    previous=next;
@@ -188,7 +197,7 @@
    const t=clock(blink,s);
    const expression=random()<.20?'double':'blink';
    if(!events.some(e=>e.time<t+duration(expression)&&e.time+e.length>t))add(expression,t,0);
-   blink+=4.7+random()*5.3;
+   blink+=3.6+random()*3.8;
   }
   return events.sort((a,b)=>a.time-b.time||a.priority-b.priority);
  }

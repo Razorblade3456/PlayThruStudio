@@ -1,18 +1,18 @@
 'use strict';
 (()=>{
  const button=document.createElement('button');
- button.className='secondary';button.textContent='▧ Media Reveal';
+ button.className='secondary';button.textContent='▧ Reveal';
  $('preview').after(button);
- const panel=document.createElement('details');panel.className='short-text-panel image-reveal-panel';
+ const revealPanel=$('revealToolPanel'),panel=document.createElement('section');panel.className='short-text-panel image-reveal-panel';
  panel.id='mediaRevealPanel';
- panel.innerHTML=`<summary>Media Reveal</summary>
+ panel.innerHTML=`<h4>Show an Image or Video</h4>
  <div class="cinema-tools">
   <label>Reveal<select id="imageRevealSelect"></select></label>
-  <button id="imageRevealImport">Add image</button><button id="imageRevealReplace">Replace</button>
+  <button id="imageRevealImport">Add image or video</button><button id="imageRevealReplace">Replace</button>
   <button id="imageRevealDelete">Remove</button><input id="imageRevealFile" type="file" accept="image/png,image/jpeg,image/webp" hidden>
- </div><details id="referenceVideoImport"><summary>Add reference video</summary>
+ </div><details id="referenceVideoImport"><summary>Use a file path</summary>
  <label>Video path<input id="referenceVideoPath" placeholder="Paste an MP4, MKV, MOV or WebM path"></label>
- <div class="cinema-tools"><button id="referenceVideoOpen">Open video path</button><button id="referenceVideoPick">Browse videos</button></div>
+ <div class="cinema-tools"><button id="referenceVideoOpen">Open video path</button><button id="referenceVideoPick">Browse media</button></div>
  </details><p class="hint" id="imageRevealStatus" role="status"></p>
  <div id="imageRevealFields" hidden>
   <img id="imageRevealPicture" alt="Imported image reveal preview" hidden>
@@ -41,7 +41,7 @@
    <label>Vertical position (%)<input data-reveal="y" type="number" min="0" max="100" step="1"></label>
   </div><label class="subtitle-toggle"><input data-reveal="blur" type="checkbox"> Blur background in vertical videos</label></details>
  </div>`;
- $('editTracks').before(panel);
+ revealPanel.append(panel);
  const stage=document.createElement('div');stage.className='image-reveal-stage';editPlayer.append(stage);
  const track=document.createElement('div');track.className='short-track image-reveal-track';track.hidden=true;
  track.setAttribute('aria-label','Media Reveal track');$('previewFilmstrip').after(track);
@@ -65,7 +65,7 @@
  }
  function controls(){
   button.disabled=!source||!valid();
-  button.setAttribute('aria-pressed',String(panel.open));
+  button.setAttribute('aria-pressed',String(revealPanel.open));
   $('imageRevealImport').disabled=!source||!valid()||uploading||layers.length>=12;
   $('imageRevealReplace').disabled=!current()||uploading;
   $('imageRevealDelete').disabled=!current()||uploading;
@@ -90,7 +90,7 @@
   }
  }
  function choose(layer,seek=false){
-  selected=layer.id;panel.open=true;
+  selected=layer.id;revealPanel.open=true;
   if(seek){
    if(layer.start<bounds()[0]||layer.start>=bounds()[1])scope(false);
    editVideo.pause();seekAbsolute(layer.start);
@@ -106,10 +106,14 @@
   if(!Number.isFinite(time)||time<0||time>source.duration-.1)return false;
   item.start=time;item.end=Math.min(source.duration,time+length);return true;
  }
- button.onclick=()=>{panel.open=!panel.open;controls();if(panel.open)panel.querySelector('summary').focus({preventScroll:true});};
- panel.ontoggle=controls;
+ button.onclick=()=>{
+  revealPanel.open=!revealPanel.open;
+  if(revealPanel.open)revealPanel.querySelector('summary').scrollIntoView({block:'nearest'});
+ };
+ revealPanel.addEventListener('toggle',controls);
+ $('referenceVideoPick').hidden=true;
  $('imageRevealSelect').onchange=()=>choose(layers.find(layer=>layer.id===$('imageRevealSelect').value));
- $('imageRevealImport').onclick=()=>{replace=false;$('imageRevealFile').click();};
+ $('imageRevealImport').onclick=()=>importVideo(true);
  $('imageRevealReplace').onclick=()=>{replace=true;$('imageRevealFile').click();};
  $('imageRevealDelete').onclick=()=>{
   layers=layers.filter(layer=>layer.id!==selected);selected=layers.at(-1)?.id??null;commit();
@@ -278,7 +282,7 @@
  }
  function clipEnd(s){
   return layers.reduce((end,layer)=>{
-   const covered=s.manual_cuts?.some(([a,b])=>a<=Math.max(layer.start,s.start)&&b>=Math.min(layer.end,s.end));
+   const covered=window.removalPlan(s).some(([a,b])=>a<=Math.max(layer.start,s.start)&&b>=Math.min(layer.end,s.end));
    return layer.tail&&!covered&&layer.start<s.end&&layer.end>s.start?Math.min(end,layer.end):end;
   },s.end);
  }

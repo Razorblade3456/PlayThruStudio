@@ -299,7 +299,7 @@ def choose_encoder(studio, source, spans, total, cancel):
     return SOFTWARE
 
 
-def precise_ranges(studio, source, streams, spans, work, target, progress, cancel, codec):
+def precise_ranges(studio, source, streams, spans, work, target, progress, cancel, codec, fades=None):
     total=sum(b-a for a,b in spans)
     message=f'Precise Export · re-encoding video with {codec[0]}'
     entries=[]
@@ -312,6 +312,11 @@ def precise_ranges(studio, source, streams, spans, work, target, progress, cance
             check(cancel)
             progress(min(93,93*(elapsed+max(0,at))/total),stage)
         video=f'trim=start={a:.6f}:end={b:.6f},setpts=PTS-{a:.6f}/TB,scale=trunc(iw/2)*2:trunc(ih/2)*2'
+        if fades:
+            incoming=min(fades.get((spans[i-2][1],a),0),b-a)/2 if i>1 else 0
+            outgoing=min(fades.get((b,spans[i][0]),0),b-a)/2 if i<len(spans) else 0
+            if incoming:video+=f',fade=t=in:st=0:d={incoming}'
+            if outgoing:video+=f',fade=t=out:st={b-a-outgoing}:d={outgoing}'
         audio=(f'atrim=start={a:.6f}:end={b:.6f},asetpts=PTS-{a:.6f}/TB,'
                f'aresample=async=1:first_pts=0,apad=whole_dur={b-a:.6f}')
         studio.encode(['-copyts','-start_at_zero','-ss',f'{max(0,a-1):.6f}','-i',str(source['path']),
@@ -334,10 +339,33 @@ def precise_ranges(studio, source, streams, spans, work, target, progress, cance
     return info
 
 
+def removal_plan(duration, confirmed, manual):
+    """Union original-time edits, keeping a single transition for each join."""
+    rows=[]
+    for group,size in ((confirmed,2),(manual,3)):
+        if not isinstance(group,list) or len(group)>40:
+            raise ValueError('Use up to 40 manual and 40 confirmed removals.')
+        for row in group:
+            if not isinstance(row,(list,tuple)) or len(row)!=size:
+                raise ValueError('Invalid removal or transition.')
+            a,b=map(float,row[:2])
+            fade=float(row[2]) if size==3 else 0
+            if not 0<=a<b<=duration+.005 or a>=duration or not 0<=fade<=4:
+                raise ValueError('Check removal boundaries and transition length.')
+            rows.append((a,min(b,duration),fade))
+    merged=[]
+    for a,b,fade in sorted(rows):
+        if merged and a<=merged[-1][1]:
+            left,right,prior=merged[-1]
+            merged[-1]=(left,max(right,b),max(prior,fade))
+        else:merged.append((a,b,fade))
+    return merged
+
+
 def retained_ranges(duration, cuts):
     """Subtract the union of explicit cuts from the entire source timeline."""
-    if not isinstance(cuts,list) or len(cuts)>40:
-        raise ValueError('Use no more than 40 removal sections.')
+    if not isinstance(cuts,list) or len(cuts)>80:
+        raise ValueError('Use no more than 80 removal sections.')
     ordered=[]
     for cut in cuts:
         try:a,b=map(float,cut)
@@ -403,7 +431,7 @@ def validate_output(studio,target,info,expected,joins,cancel,tolerance=.15):
         except ValueError as exc:raise ValueError(f'The export failed playback verification near {start:.3f} seconds. {exc}') from exc
 
 
-def export(studio,source,spans,mode,progress,cancel=None):
+def export(studio,source,spans,mode,progress,cancel=None,fades=None):
     check(cancel)
     original=metadata(studio,source['path'],cancel)['streams']
     mid=uuid.uuid4().hex
@@ -423,7 +451,7 @@ def export(studio,source,spans,mode,progress,cancel=None):
         work=Path(scratch)
         target=work/'cleaned.mp4'
         info=None
-        if mode=='fast' or full:
+        if (mode=='fast' and not fades) or full:
             show_method('Fast Export · stream copy')
             progress(1,'Fast Export · checking copy compatibility and keyframes')
             try:
@@ -445,7 +473,7 @@ def export(studio,source,spans,mode,progress,cancel=None):
             codec=choose_encoder(studio,source,spans,sum(b-a for a,b in spans),cancel)
             show_method(f'Precise Export · {codec[0]}')
             try:
-                info=precise_ranges(studio,source,original,spans,work,target,progress,cancel,codec)
+                info=precise_ranges(studio,source,original,spans,work,target,progress,cancel,codec,fades)
             except AudioError:
                 raise
             except ValueError:
@@ -453,7 +481,7 @@ def export(studio,source,spans,mode,progress,cancel=None):
                 activity.emit('FFmpeg','Hardware encoding failed. Retrying with software encoding.','warning')
                 codec=SOFTWARE
                 show_method(f'Precise Export · {codec[0]}')
-                info=precise_ranges(studio,source,original,spans,work,target,progress,cancel,codec)
+                info=precise_ranges(studio,source,original,spans,work,target,progress,cancel,codec,fades)
             progress(98,'Checking cleaned video duration and playback')
             validate_output(studio,target,info,expected,joins,cancel)
             method=f'Precise Export · video re-encoded with {codec[0]}'

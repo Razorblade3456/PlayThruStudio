@@ -52,7 +52,7 @@ def export(studio,s,d,progress,cancel):
             if reveals:base=image_reveal.graph(base,image_reveal.filters(studio.DATA,work,reveals,w,h,duration))
             graph=f"{base}[base];[0:v]scale={side}:{side}[sprite];[base][sprite]overlay=(W-w)*{x}:(H-h)*{y}"
             if d.get('subtitle_enabled'):
-                doc=studio.subtitles.project(studio.DATA,s,a,b)
+                doc=studio.editor.export_subtitles(studio.subtitles,studio.DATA,s,a,b,d)
                 (Path(work)/'words.ass').write_text(studio.subtitles.ass(studio.editor.timed_subtitles(doc,d),w,h),encoding='utf-8-sig')
                 graph+=',ass=words.ass'
             text=text_overlays.script(d,w,h,a,b,duration-(b-a))

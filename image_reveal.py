@@ -185,7 +185,7 @@ def plan(data,start,end,hold=0):
         a=number(row,'start',0,0,1e8);b=number(row,'end',0,0,1e8)
         if b<=a:raise ValueError('Image Reveal must end after it starts.')
         if b<=start or a>=end:continue
-        if any(left<=max(a,start) and right>=min(b,end) for left,right,_ in data.get('manual_cuts',[])):
+        if any(left<=max(a,start) and right>=min(b,end) for left,right,*_ in [*data.get('manual_cuts',[]),*data.get('cuts',[])]):
             continue
         tail=row.get('tail') is True
         fades=number(row,'fade',.5,0,5)

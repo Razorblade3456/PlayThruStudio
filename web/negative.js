@@ -168,7 +168,7 @@
   for(const id of ['negativeAdd','negativeCopy','negativeUndo','negativeAll','cleanerExport'])$(id).disabled=blocked;
   $('negativeAdd').disabled||=!valid();$('negativeCopy').disabled||=!cuts.length;
   $('negativeUndo').disabled||=!history.length;$('negativeAll').disabled||=!regions.some(r=>!r.rejected&&(!r.possible||selected(r)>=0));
-  $('cleanerExport').disabled||=!source||exportPlan().remaining<=0;$('negativeResults').inert=blocked;updateReview();
+  $('cleanerExport').disabled||=!source||exportPlan().remaining<=0;$('negativeResults').inert=blocked;updateReview();exportHint();
  };
  function remember(){
   history.push({regions:regions.map(r=>({...r})),cuts:structuredClone(cuts),profile,active:regions.indexOf(activeMatch)});
@@ -181,6 +181,9 @@
   reviewEnd=end;scope(false);nativePlayback(start,!!end);
   if(!end)editVideo.pause();
  }
+ window.restoreConfirmedRemoval=index=>{
+  remember();applyCuts(cuts.filter((_,i)=>i!==index));
+ };
  function applyCuts(next){checkpoint();cuts=next;checkpoint();draw();}
  function showResult(r,game){
    remember();
@@ -230,6 +233,7 @@
   if(busy)return;
   const isExport=task.kind==='cleaner-export',kind=isExport?'cleaner-export':'cleaner';
   const session=isExport?exportSession:cleanerSession;
+  const began=performance.now();
   cleanerTask=task;busy=true;activeJobKind=kind;reviewEnd=null;controls();
   notice('');$('progress').hidden=false;$('aiTiming').hidden=true;
   $('progressBar').value=0;$('percent').textContent='0%';$('jobMessage').textContent=isExport?'Connecting to Cleaner export':'Connecting to Cleaner scan';
@@ -246,15 +250,15 @@
    $('cleanerCancel').hidden=false;$('cleanerCancel').disabled=false;
    for(;;){
     const state=await reconnect('cleaner-job/'+task.job);
-    if(!source&&!task.data.saveSequence){importResult(state.source);if(isExport)window.restoreCuts(task.data.cuts);}
+    if(!source&&!task.data.saveSequence){importResult(state.source);if(isExport){window.restoreCuts(task.data.cuts);window.restoreSegments({cuts:task.data.manual_cuts});tracks();}}
     if(!isExport&&!task.data.sequence)$('cleanerProfile').value=state.profile;
     $('progressBar').value=state.progress;$('percent').textContent=state.progress+'%';
-    $('jobMessage').textContent=state.message;activityJobStatus(state);
+    $('jobMessage').textContent=state.message;activityJobStatus(state);if(isExport)window.exportTiming(began,state.progress);
     if(state.state==='cancelled'){notice(state.message);sessionStorage.removeItem(session);break;}
     if(state.state==='error')throw Error(state.message);
     if(state.state==='done'){
      $('cleanerCancel').hidden=true;
-     if(isExport){showExportResult(state.result);break;}
+     if(isExport){sessionStorage.removeItem(session);showExportResult(state.result);break;}
      const page=await reconnect('cleaner-result/'+task.job);
      for(let next=page.next;next!==null;){
       const more=await reconnect('cleaner-result/'+task.job+'?offset='+next);
@@ -384,34 +388,55 @@
  };
  const cleanerExportMode=$('cleanerExportMode');
  function exportPlan(){
-  let covered=0,end=0;
-  for(const [a,b] of [...cuts].sort((x,y)=>x[0]-y[0])){
-   covered+=Math.max(0,Math.min(source.duration,b)-Math.max(a,end));end=Math.max(end,b);
-  }
-  return {covered,remaining:source.duration-covered};
+  const ranges=window.removalPlan({manual_cuts:window.manualCuts(),cuts});
+  const covered=ranges.reduce((n,[a,b])=>n+b-a,0);
+  return {covered,remaining:Math.max(0,source.duration-covered),ranges};
+ }
+ function requiresRender(s){
+  return s.layout==='vertical'||s.framing!=='fit'||s.picture_zoom!==1||s.volume!==1||
+    (s.audio==='none'&&source.audio.length>0)||s.sound||s.sounds.length||s.reveal||
+    $('subtitleEnabled').checked||window.mascotEdit?.active()||
+    window.textOverlays?.().length||window.imageReveals?.().length;
  }
  function exportHint(){
-  $('cleanerExportHint').textContent=!cuts.length
-   ?'With zero removals, export keeps the entire original recording.'
-   :cleanerExportMode.value==='fast'
-    ?'Copies compatible streams. Cuts more than one frame from a safe keyframe use Precise Export.'
-    :'Cuts at frame boundaries and re-encodes the retained video. All recording audio tracks are included.';
-  if(!source){$('cleanerExportPlan').textContent='Import a recording to see the export plan.';return;}
-  const {covered,remaining}=exportPlan();
-  $('cleanerExportPlan').textContent=cuts.length+' confirmed removals · Remove '+cleanerTime(covered)
-   +' · Expected '+cleanerTime(remaining)+' · '+cleanerExportMode.selectedOptions[0].textContent;
-  $('cleanerExport').textContent='Export Cleaned Recording';
+  const label=$('fullDuration');
+  if(!source){
+   $('cleanerExportPlan').textContent='Import a recording to see the export plan.';
+   if(label)label.textContent='Import a recording to begin.';
+   return;
+  }
+  const {covered,remaining,ranges}=exportPlan();
+  const s=settings(),render=requiresRender(s);
+  const full={...s,start:0,end:source.duration,reveal:s.reveal?{...s.reveal,time:s.start+s.reveal.time}:null};
+  const expected=render?window.segmentDuration(full):remaining;
+  const mode=render?'Render edits with selected audio':ranges.some(r=>r[2])||cleanerExportMode.value==='precise'?
+    'Precise export with all audio tracks':'Stream copy when compatible, otherwise precise';
+  $('cleanerExportHint').textContent=mode;
+  const detail='Original '+cleanerTime(source.duration)+' / Removed '+cleanerTime(covered)+' / Remaining '+cleanerTime(remaining);
+  $('cleanerExportPlan').textContent=detail;
+  if(label){
+   label.textContent=detail;
+   const clipDuration=valid()?window.segmentDuration(s):0;
+   $('highlightDuration').textContent=valid()?cleanerTime(clipDuration):'Select a range';
+   $('export').disabled=busy||clipDuration<.25;
+   $('fullExpected').textContent=cleanerTime(expected);
+   $('fullMethod').textContent=mode;
+   $('cleanerExport').disabled=busy||expected<.25||(!valid()&&!!render);
+   $('editSave').disabled=busy||!valid();
+  }
  }
- cleanerExportMode.onchange=exportHint;exportHint();
- $('jumpCleanerExport').onclick=event=>{
-  event.preventDefault();
-  if(exportBox.parentElement!==reviewTools)$('cleanerPanel').open=true;
-  exportBox.scrollIntoView({block:'center'});
+ window.updateExportPlan=exportHint;
+ window.exportTiming=(started,progress)=>{
+  const seconds=(performance.now()-started)/1000;
+  $('aiTiming').hidden=false;
+  $('aiTiming').textContent='Elapsed '+fmt(seconds)+(progress>1&&progress<100?' / About '+fmt(seconds*(100-progress)/progress)+' left':'');
  };
+ cleanerExportMode.onchange=exportHint;
  $('cleanerExport').onclick=()=>{
   if(!source||busy)return;
+  if(requiresRender(settings()))return exportEdited(true);
   const task={kind:'cleaner-export',data:{request:crypto.randomUUID().replaceAll('-',''),source:source.id,
-   mode:cleanerExportMode.value,cuts:window.editCuts()}};
+   mode:cleanerExportMode.value,cuts:window.editCuts(),manual_cuts:window.manualCuts()}};
   sessionStorage.setItem(exportSession,JSON.stringify(task));followCleaner(task);
  };
  function showExportResult(r){
@@ -599,11 +624,7 @@
  $('cleanerPanel').ontoggle=()=>{tracks();updateReview();};
  function skipRemoved(){
   if(reviewEnd!=null&&absoluteClock()>=reviewEnd){reviewEnd=null;editVideo.pause();}
-  if(!highlight||original||editVideo.paused||!cuts.length)return;
-  const t=absoluteClock(),cut=cuts.find(([a,b])=>a<=t&&t<b);
-  if(!cut)return;
-  if(cut[1]>=settings().end)editVideo.pause();
-  seekAbsolute(cut[1]);
+  if(cuts.length)window.skipDeletedSegment?.();
  }
  for(const event of ['play','timeupdate'])editVideo.addEventListener(event,skipRemoved);
 })();
