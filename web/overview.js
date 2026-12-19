@@ -70,7 +70,7 @@
    };
    fragment.append(button);
   }
-  mark('Highlight',s.start,s.end,'editTracks',()=>$('start').focus({preventScroll:true}));
+  if(hasHighlightRange(s))mark('Highlight',s.start,s.end,'editTracks',()=>$('start').focus({preventScroll:true}));
   for(const layer of window.textOverlays?.()||[]){
    mark('Text',layer.whole?s.start:layer.start,layer.whole?s.end:layer.end,'textToolPanel',()=>{
     $('shortLayer').value=layer.id;$('shortLayer').onchange();

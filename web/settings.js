@@ -58,7 +58,7 @@
  ];
  const settings=document.createElement('dialog');settings.id='studioSettings';
  settings.innerHTML=`<header><h2>Settings</h2><button id="settingsClose" class="secondary">Close</button></header>
- <label class="appearance-setting">Appearance<select id="studioTheme"><option value="arcade">Retro Arcade</option><option value="classic">Classic Dark</option></select></label>
+ <label class="appearance-setting">Appearance<select id="studioTheme"><option value="adventure">Adventure</option><option value="arcade">Retro Arcade</option><option value="classic">Classic Dark</option></select></label>
  <details id="studioTutorials" open><summary>Tutorials</summary>
  <label>Search tutorials<input id="tutorialSearch" type="search" placeholder="Try loading screen or frame"></label>
  <div id="tutorialResults"></div></details>
@@ -174,7 +174,7 @@
   row.className='action-group';title.textContent=name;
   row.append(title,...ids.map($));actions.append(row);
  };
- group('Highlights',['scan','editIn','editOut','createHighlight']);
+ group('Highlights',['editIn','editOut','createHighlight']);
  group('Edit video',['editSplit','segmentDelete','editUndo','editRedo','editSave']);
  $('editSave').textContent='Save Project';$('editSave').disabled=true;
  const addBar=document.createElement('div');addBar.className='action-group add-tools';

@@ -37,7 +37,7 @@ async function display(state) {
   const game = currentGame();
   $('profile').replaceChildren(new Option('General Mode','general'), ...state.games.map(g=>new Option(g.name,g.id)));
   $('profile').value = state.active;
-  $('modeHint').textContent = game ? (game.refs.some(r=>r.kind!=='negative') ? 'Scanning with '+game.name+' · '+game.refs.filter(r=>r.kind!=='negative').length+' highlights to find' : game.name+' has no Find Moments images. Add one or use General Mode.') : 'General Mode · movement, scene changes and audio';
+  $('modeHint').textContent = game ? (game.refs.some(r=>r.kind!=='negative') ? 'Scanning with '+game.name+' · '+game.refs.filter(r=>r.kind!=='negative').length+' highlights to find' : game.name+' · Using movement, scene changes and audio until you add a positive reference.') : 'General Mode · movement, scene changes and audio';
   const aiMode=state.active==='ai';
   $('profile').closest('.modes').dataset.mode=aiMode?'ai':game?'reference':'general';
   $('aiPanel').hidden=!aiMode;
@@ -54,7 +54,8 @@ async function display(state) {
   if (previous !== state.active) {
     clearRecovery();
     closeEditor();
-    candidates=[]; active=-1; drawEvents([]); $('bars').replaceChildren(); renderClips();
+    const selected=candidates[active];
+    candidates=candidates.filter(c=>c.manual);active=candidates.indexOf(selected);drawEvents([]); $('bars').replaceChildren(); renderClips();
   }
   controls();
   $('pairForm').hidden=true;$('videoReference').hidden=true;

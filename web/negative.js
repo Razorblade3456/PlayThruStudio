@@ -181,7 +181,7 @@
   regions=reconcile(regions.filter(r=>!r.manual&&!r.savedOnly),reconcile(manual,confirmed));
   profile=draft?.profile||profile;activeMatch=null;markStart(null);draw();
  };
- window.excludedRegions=()=>$('excludeNegative').checked?regions.filter(r=>selected(r)>=0).map(r=>[r.start,r.end]):[];
+ window.excludedRegions=()=>$('excludeNegative').checked?window.editCuts():[];
  window.cleanerProfiles=state=>{
   referenceImages.clear();
   const select=$('cleanerProfile'),previous=cleanerTask?.data?.profile||select.value;

@@ -136,7 +136,8 @@
    if(e.shiftKey)selectRange(e);
    else{if(e.target!==playhead){clipSelected=false;strip.querySelector('.clip-block')?.classList.remove('is-selected');}startScrub(e);}
   };
-  window.attachClipBlock(strip,s,origin,span);strip.append(playhead,readout);window.paintCleanerTimeline?.(strip,origin,span);drawRuler();updateScroll();updateHead();
+  if(hasHighlightRange(s))window.attachClipBlock(strip,s,origin,span);
+  strip.append(playhead,readout);window.paintCleanerTimeline?.(strip,origin,span);drawRuler();updateScroll();updateHead();
  };
  document.addEventListener('click',e=>{if(e.target.closest('.clip')){pan=null;clipSelected=true;tracks();}if(e.target.closest('.clip,#preview'))queueSample();});
  function drawRuler(){

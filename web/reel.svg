@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+ <title>Sprout the film reel</title>
+ <g stroke="#173e34" stroke-linejoin="round" stroke-linecap="round" stroke-width="3.4">
+  <path fill="#f0af3c" d="M29 54q12 9 29 1l3-9q-15 7-25-1z"/>
+  <path fill="#6ca477" d="M31 15Q30 3 47 2q-2 12-16 13Z"/>
+  <path fill="#a5c979" d="M32 15Q21 16 18 4q13 0 14 11Z"/>
+  <circle cx="29" cy="35" r="24" fill="#ffce63"/>
+  <path d="M10 33Q14 16 30 16" stroke="#fff1bf" fill="none"/>
+  <g fill="#235448" stroke="none">
+   <circle cx="17" cy="29" r="5"/><circle cx="29" cy="22" r="5"/><circle cx="41" cy="29" r="5"/>
+  </g>
+  <path d="M20 39v3m18-3v3m-13 3q4 6 8 0" fill="none"/>
+  <path d="M14 44h2m26 0h2" stroke="#b55246"/>
+ </g>
+</svg>

@@ -2,7 +2,7 @@
 (()=>{
  const key='playthru.appearance';
  const apply=value=>{
-  const theme=value==='classic'?'classic':'arcade';
+  const theme=['adventure','classic'].includes(value)?value:'arcade';
   document.documentElement.dataset.theme=theme;
   return theme;
  };
